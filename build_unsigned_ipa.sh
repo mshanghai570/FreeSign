@@ -47,6 +47,13 @@ echo ""
 
 mkdir -p "$BUILD_DIR"
 
+# A build-for-testing can inject XCTest frameworks into an existing app bundle.
+# Regenerate only the app output; retain compiled objects for incremental builds.
+GENERATED_APP_PATH="$BUILD_DIR/$CONFIGURATION-$SDK/$SCHEME.app"
+if [[ -d "$GENERATED_APP_PATH" ]]; then
+    rm -r "$GENERATED_APP_PATH"
+fi
+
 # ── 1. Build ────────────────────────────────────────────────
 step "Building ${SCHEME} (${CONFIGURATION})…"
 BUILD_LOG="$BUILD_DIR/build.log"
@@ -55,11 +62,13 @@ if ! xcodebuild \
     -configuration "$CONFIGURATION" \
     -sdk "$SDK" \
     -destination "generic/platform=iOS" \
+    -jobs "${FREESIGN_BUILD_JOBS:-1}" \
     SYMROOT="$BUILD_DIR" \
     OBJROOT="$BUILD_DIR/Intermediates" \
     CODE_SIGNING_ALLOWED=NO \
     CODE_SIGNING_REQUIRED=NO \
     CODE_SIGN_IDENTITY="" \
+    COMPILER_INDEX_STORE_ENABLE=NO \
     build 2>&1 | tee "$BUILD_LOG"; then
     fail "Build failed — check $BUILD_LOG for details"
 fi

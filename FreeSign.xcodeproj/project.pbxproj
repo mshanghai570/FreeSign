@@ -44,7 +44,6 @@
 		CFBD34F8301BFA040AD442D /* common/util.cpp in Sources */ = {isa = PBXBuildFile; fileRef = CFBD34F9301BFA040AD442D /* common/util.cpp */; };
 		CFBD34FA301BFA050AD442D /* common/timer.cpp in Sources */ = {isa = PBXBuildFile; fileRef = CFBD34FB301BFA050AD442D /* common/timer.cpp */; };
 		CFBD34FC301BFA060AD442D /* common/archive.cpp in Sources */ = {isa = PBXBuildFile; fileRef = CFBD34FD301BFA060AD442D /* common/archive.cpp */; };
-		CFBD34FE301BFA070AD442D /* common/base64.cpp in Sources */ = {isa = PBXBuildFile; fileRef = CFBD34FF301BFA070AD442D /* common/base64.cpp */; };
 		CFBD370E301C0A0100AD442D /* OpenSSL in Frameworks */ = {isa = PBXBuildFile; productRef = CFBD3501301BF8B900AD442D /* OpenSSL */; };
 /* End PBXBuildFile section */
 
@@ -134,7 +133,6 @@
 		CFBD34F9301BFA040AD442D /* common/util.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = common/util.cpp; sourceTree = "<group>"; };
 		CFBD34FB301BFA050AD442D /* common/timer.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = common/timer.cpp; sourceTree = "<group>"; };
 		CFBD34FD301BFA060AD442D /* common/archive.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = common/archive.cpp; sourceTree = "<group>"; };
-		CFBD34FF301BFA070AD442D /* common/base64.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = common/base64.cpp; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -252,7 +250,6 @@
 				CFBD34F9301BFA040AD442D /* common/util.cpp */,
 				CFBD34FB301BFA050AD442D /* common/timer.cpp */,
 				CFBD34FD301BFA060AD442D /* common/archive.cpp */,
-				CFBD34FF301BFA070AD442D /* common/base64.cpp */,
 				CFBD34E0301BF7E700AD442D /* Frameworks */,
 			);
 			sourceTree = "<group>";
@@ -444,7 +441,6 @@
 				CFBD34F8301BFA040AD442D /* common/util.cpp in Sources */,
 				CFBD34FA301BFA050AD442D /* common/timer.cpp in Sources */,
 				CFBD34FC301BFA060AD442D /* common/archive.cpp in Sources */,
-				CFBD34FE301BFA070AD442D /* common/base64.cpp in Sources */,
 				CFBD34D3301BF57D00AD442D /* gzclose.c in Sources */,
 				CFBD34D4301BF57D00AD442D /* gzwrite.c in Sources */,
 				CFBD34D5301BF57D00AD442D /* uncompr.c in Sources */,

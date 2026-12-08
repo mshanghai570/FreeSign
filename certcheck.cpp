@@ -12,11 +12,11 @@
 #include <minizip/zip.h>
 #include <minizip/unzip.h>
 #else
-#include "third-party/minizip/zip.h"
-#include "third-party/minizip/unzip.h"
+#include "zip.h"
+#include "unzip.h"
 #endif
 
-#include <OpenSSL/OpenSSL.h>
+#include <OpenSSL/OpenSSL.h> // Portable umbrella header (FreeSign convention)
 #include <ctime>
 
 #ifdef _WIN32

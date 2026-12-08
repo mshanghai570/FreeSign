@@ -68,13 +68,13 @@ Add an AI provider in **Settings → Lab Assistant**. Provider keys are held in 
 
 | Provider | Default model |
 | --- | --- |
-| OpenAI-compatible | `gpt-5.6-luna` |
+| OpenAI-compatible | `gpt-6-luna` |
 | Gemini | `gemini-3.8-flash` |
-| Anthropic | `claude-sonnet-5` |
+| Anthropic | `claude-sonnet-5-5` |
 
 Use **Test Connection** to issue a small, explicit request against the selected endpoint, key, and model. The test consumes a provider request and requires a nonempty reply.
 
-**Current-screen context sharing is disabled by default.** When disabled, FreeSign sends the user’s question and a generic task instruction but does not include app, source, file, certificate, or visible-tab summary metadata. Enable **Share Current-Screen Context** only when that information is appropriate to send to the selected provider.
+**Current-screen context sharing is disabled by default.** When disabled, FreeSign sends the user's question and a generic task instruction but does not include app, source, file, certificate, or visible-tab summary metadata. Enable **Share Current-Screen Context** only when that information is appropriate to send to the selected provider. Regardless of that toggle, every assistant request includes a static description of FreeSign's tab layout (Library, Sources, Apps, Files, Settings, and Signing) so the assistant can point the user to the right tab; when the toggle is on, an app-wide counts-only snapshot (imported apps, signed apps, certificates, repositories, and file counts) is added as well.
 
 All AI endpoints must use **HTTPS**, including local inference servers. The Local Model provider speaks the OpenAI-compatible Chat Completions protocol and uses an imported model file name only as the `model` identifier sent to that server; it does not run GGUF or MLX inference on-device.
 

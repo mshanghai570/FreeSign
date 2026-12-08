@@ -105,7 +105,7 @@ struct SourcesView: View {
                     prompt: selectedTab == .repositories ? "Search repositories…" : "Search all source apps…")
         .toolbar { toolbarContent }
         // IPA file picker — uses declared UTType so the picker filters correctly
-        .fileImporter(
+        .systemFileImporter(
             isPresented: $showFilePicker,
             allowedContentTypes: ipaContentTypes,
             allowsMultipleSelection: false
@@ -529,7 +529,7 @@ struct SourceCard: View {
                     .font(AppFont.headline)
                     .foregroundColor(AppColors.primaryText)
                     .lineLimit(1)
-                Text(source.url)
+                Text(source.isInlineSource ? "Added from pasted JSON" : source.url)
                     .font(AppFont.small)
                     .foregroundColor(AppColors.secondaryText)
                     .lineLimit(1)

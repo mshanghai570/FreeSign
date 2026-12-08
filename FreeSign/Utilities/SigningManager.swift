@@ -95,7 +95,7 @@ final class SigningManager: ObservableObject {
         progress = 0
         statusMessage = "Preparing signing job…"
 
-        let safeName = sanitizedFileName(options.appName?.nonEmpty ?? app.name)
+        let safeName = Self.sanitizedFileName(options.appName?.nonEmpty ?? app.name)
         let outputURL = StorageManager.shared.signedURL
             .appendingPathComponent("\(safeName)_\(UUID().uuidString.prefix(8)).ipa")
 
@@ -216,7 +216,8 @@ final class SigningManager: ObservableObject {
         }
     }
 
-    private func sanitizedFileName(_ name: String) -> String {
+    /// Internal so the unit-test target can cover the sanitization rules.
+    static func sanitizedFileName(_ name: String) -> String {
         let invalid = CharacterSet(charactersIn: "/:\\")
         let clean = name.components(separatedBy: invalid).joined(separator: "_")
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -266,7 +267,8 @@ private extension String {
     }
 }
 
-private extension ProvisioningProfile {
+extension ProvisioningProfile {
+    /// Internal so the unit-test target can cover wildcard coverage rules.
     func matches(bundleID: String) -> Bool {
         let profileID = self.bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
         if profileID == "*" || profileID.isEmpty { return true }

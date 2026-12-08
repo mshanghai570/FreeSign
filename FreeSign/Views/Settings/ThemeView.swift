@@ -45,7 +45,7 @@ struct ThemeView: View {
             .padding(.vertical, 16)
         }
         .scrollContentBackground(.hidden)
-        .background(ThemeManager.shared.backgroundView)
+        .background(ThemeManager.shared.backgroundView.allowsHitTesting(false))
         .appNavigationTitle("Theme & Appearance")
         .appNavigationStyle()
         .toolbar {

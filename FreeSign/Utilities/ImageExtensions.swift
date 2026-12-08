@@ -34,7 +34,6 @@ extension UIImage {
     static func placeholderIcon(systemName: String, color: UIColor, size: CGSize = CGSize(width: 100, height: 100)) -> UIImage {
         let renderer = UIGraphicsImageRenderer(size: size)
         return renderer.image { ctx in
-            let color = UIColor(AppColors.accent)
             ctx.fill(CGRect(origin: .zero, size: size))
 
             let imageSize = CGSize(width: size.width * 0.5, height: size.height * 0.5)

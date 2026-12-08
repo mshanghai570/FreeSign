@@ -7,6 +7,7 @@ import Combine
 // MARK: - FilesView
 
 struct FilesView: View {
+    var isActive = true
     @StateObject private var viewModel = FilesViewModel()
     @ObservedObject private var theme = ThemeManager.shared
     @State private var plistFileURL: URL?
@@ -23,8 +24,6 @@ struct FilesView: View {
     @State private var showNewTextFileDialog = false
     @State private var newFolderName = ""
     @State private var newTextFileName = "Untitled.txt"
-    @State private var selectedFileForAction: FileItem?
-    @State private var showingActionSheet = false
     
     var body: some View {
         NavigationStack {
@@ -33,7 +32,12 @@ struct FilesView: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .searchable(text: $viewModel.searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search files...")
                 .toolbar { toolbarContent }
+                .onAppear { viewModel.loadFiles() }
+                .onChange(of: isActive) { _, active in
+                    if active { viewModel.loadFiles() }
+                }
                 .modifier(fileModifiers)
+
         }
     }
     
@@ -41,55 +45,13 @@ struct FilesView: View {
     
     private var mainContent: some View {
         ZStack {
-            theme.backgroundView
-            
+            theme.backgroundView.allowsHitTesting(false)
+
             VStack(spacing: 0) {
-                // Workspace header
-                workspaceHeader
-                
-                Divider()
-                    .background(AppColors.cardBorder)
-                
-                // Category Filter Chips
-                if !viewModel.files.isEmpty {
-                    FileUIHelpers.categoryFilterChips(
-                        selectedCategory: $viewModel.filterCategory,
-                        fileCounts: fileCountsByCategory()
-                    )
-                }
-                
                 // File List
                 filesContentView
             }
         }
-    }
-    
-    // MARK: - Workspace Header
-    
-    private var workspaceHeader: some View {
-        HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 12)
-                    .fill(theme.accentColor.opacity(0.12))
-                    .frame(width: 40, height: 40)
-                Image(systemName: "folder")
-                    .font(.system(size: 18, weight: .medium))
-                    .foregroundColor(theme.accentColor)
-            }
-            
-            VStack(alignment: .leading, spacing: 2) {
-                Text(viewModel.currentDirectory.lastPathComponent == "Documents" ? "Workspace" : viewModel.currentDirectory.lastPathComponent)
-                    .font(AppFont.headline)
-                    .foregroundColor(AppColors.primaryText)
-                Text("\(viewModel.files.count) item\(viewModel.files.count == 1 ? "" : "s")")
-                    .font(AppFont.caption)
-                    .foregroundColor(AppColors.secondaryText)
-            }
-            
-            Spacer()
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
     }
     
     // MARK: - File Modifiers
@@ -172,8 +134,16 @@ struct FilesView: View {
                     Label("New Text File", systemImage: "doc.badge.plus")
                 }
                 
+                Menu("Filter", systemImage: "line.3.horizontal.decrease") {
+                    Picker("File Type", selection: $viewModel.filterCategory) {
+                        ForEach(FileCategory.allCases) { category in
+                            Text(category.rawValue).tag(category)
+                        }
+                    }
+                }
+
                 Divider()
-                
+
                 Button {
                     withAnimation(.spring(response: 0.35, dampingFraction: 0.9)) {
                         viewModel.isEditMode = viewModel.isEditMode == .active ? .inactive : .active
@@ -188,10 +158,11 @@ struct FilesView: View {
                     )
                 }
             } label: {
-                Image(systemName: "plus")
+                Image(systemName: "ellipsis.circle")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundColor(theme.accentColor)
             }
+            .accessibilityLabel("File Options")
             .menuStyle(BorderlessButtonMenuStyle())
             .menuIndicator(.hidden)
         }
@@ -272,16 +243,6 @@ struct FilesView: View {
         ]
     }
     
-    // MARK: - File Counts by Category
-    
-    private func fileCountsByCategory() -> [FileCategory: Int] {
-        var counts: [FileCategory: Int] = [:]
-        for category in FileCategory.allCases {
-            counts[category] = viewModel.files.filter { category.matches($0) }.count
-        }
-        return counts
-    }
-    
     // MARK: - Files Content View
     
     @ViewBuilder
@@ -338,8 +299,8 @@ struct FilesView: View {
                         }
                     )
                     .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
-                    .listRowInsets(EdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 8))
+                    .listRowSeparator(.visible)
+                    .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
                 }
             }
             .listStyle(.plain)
@@ -456,14 +417,16 @@ struct FilesView: View {
     }
     
     private func importIPAToLibrary(_ file: FileItem) {
-        // Import IPA to library - this would integrate with the existing library system
-        print("Importing IPA to library: \(file.name)")
-        // This would use the existing AppDataManager to add the IPA
+        _ = FileImporter.shared.handleFileURL(file.url)
     }
 
     /// Local P12/PFX files use the same password-first import route as Files.app
     /// sharing, rather than attempting a Quick Look preview of a certificate.
     private func importCertificate(_ file: FileItem) {
+        // Certificate files never go to Quick Look; they are copied into the
+        // sandbox and then unlocked with a password, exactly like an external
+        // "Open with FreeSign" handoff.
+        ImportDiagnostics.shared.log("files: certificate row tapped", "name=\(file.name)")
         do {
             try FileImporter.shared.prepareCertificateImport(from: file.url)
         } catch {
@@ -509,42 +472,35 @@ private struct FilesViewModifiers: ViewModifier {
     
     func body(content: Content) -> some View {
         content
-            .fileImporter(
-                isPresented: $viewModel.showingImporter,
-                allowedContentTypes: [.item],
-                allowsMultipleSelection: true
-            ) { result in
-                onFilePickerResult(result)
+            // The system picker is presented from UIKit (SystemDocumentPicker)
+            // instead of SwiftUI's .fileImporter, which was silently dropped
+            // when stacked with this view's other presentation modifiers. The
+            // trigger stays `viewModel.showingImporter` so every existing call
+            // site keeps working.
+            .onChange(of: viewModel.showingImporter) { _, isShowing in
+                guard isShowing else { return }
+                viewModel.showingImporter = false
+                SystemDocumentPicker.shared.present(
+                    contentTypes: [.item],
+                    allowsMultiple: true,
+                    caller: "files.import"
+                ) { result in
+                    onFilePickerResult(result)
+                }
             }
-            .fullScreenCover(isPresented: Binding(
-                get: { plistFileURL != nil },
-                set: { if !$0 { plistFileURL = nil } }
-            )) {
-                if let url = plistFileURL {
+            // A single presentation slot for all file viewers. Stacking multiple
+            // fullScreenCover modifiers on one view is unsupported by SwiftUI: only
+            // one is honored and the others (plus the document picker) can silently
+            // fail to present.
+            .fullScreenCover(item: filePresentation) { presentation in
+                switch presentation {
+                case .plist(let url):
                     SimplePlistEditorView(fileURL: url)
-                }
-            }
-            .fullScreenCover(isPresented: Binding(
-                get: { hexEditorFileURL != nil },
-                set: { if !$0 { hexEditorFileURL = nil } }
-            )) {
-                if let url = hexEditorFileURL {
+                case .hex(let url):
                     HexEditorView(fileURL: url)
-                }
-            }
-            .fullScreenCover(isPresented: Binding(
-                get: { textEditorFileURL != nil },
-                set: { if !$0 { textEditorFileURL = nil } }
-            )) {
-                if let url = textEditorFileURL {
+                case .text(let url):
                     TextEditorView(fileURL: url)
-                }
-            }
-            .fullScreenCover(isPresented: Binding(
-                get: { quickLookFileURL != nil },
-                set: { if !$0 { quickLookFileURL = nil } }
-            )) {
-                if let url = quickLookFileURL {
+                case .quickLook(let url):
                     QuickLookPreview(fileURL: url)
                 }
             }
@@ -572,59 +528,139 @@ private struct FilesViewModifiers: ViewModifier {
                     onNavigate(url)
                 }
             }
-            .alert("New Folder", isPresented: $showNewFolderDialog) {
-                TextField("Folder name", text: $newFolderName)
-                Button("Create") {
-                    viewModel.createNewFolder(name: newFolderName)
-                    newFolderName = ""
+            // One alert slot, switched by which dialog was requested. Two stacked
+            // .alert modifiers on the same view cause only the last to ever appear.
+            .alert(
+                showNewFolderDialog ? "New Folder" : "New Text File",
+                isPresented: Binding(
+                    get: { showNewFolderDialog || showNewTextFileDialog },
+                    set: { presenting in
+                        if !presenting {
+                            showNewFolderDialog = false
+                            showNewTextFileDialog = false
+                        }
+                    }
+                )
+            ) {
+                if showNewFolderDialog {
+                    TextField("Folder name", text: $newFolderName)
+                    Button("Create") {
+                        viewModel.createNewFolder(name: newFolderName)
+                        newFolderName = ""
+                    }
+                    .disabled(newFolderName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Button("Cancel", role: .cancel) { newFolderName = "" }
+                } else {
+                    TextField("File name", text: $newTextFileName)
+                    Button("Create") {
+                        viewModel.createNewTextFile(name: newTextFileName)
+                        newTextFileName = "Untitled.txt"
+                    }
+                    .disabled(newTextFileName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Button("Cancel", role: .cancel) { newTextFileName = "Untitled.txt" }
                 }
-                .disabled(newFolderName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                Button("Cancel", role: .cancel) { newFolderName = "" }
             } message: {
-                Text("Enter a name for the new folder")
+                Text(showNewFolderDialog ? "Enter a name for the new folder" : "Enter a name for the new text file")
             }
-            .alert("New Text File", isPresented: $showNewTextFileDialog) {
-                TextField("File name", text: $newTextFileName)
-                Button("Create") {
-                    viewModel.createNewTextFile(name: newTextFileName)
-                    newTextFileName = "Untitled.txt"
-                }
-                .disabled(newTextFileName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                Button("Cancel", role: .cancel) { newTextFileName = "Untitled.txt" }
-            } message: {
-                Text("Enter a name for the new text file")
+    }
+
+    // MARK: - Presentation Routing
+
+    /// Which file viewer should be on screen, derived from the individual URL
+    /// bindings so the rest of the app keeps setting them independently.
+    private enum FilePresentation: Identifiable {
+        case plist(URL)
+        case hex(URL)
+        case text(URL)
+        case quickLook(URL)
+
+        var id: String {
+            switch self {
+            case .plist(let url): return "plist:\(url.absoluteString)"
+            case .hex(let url): return "hex:\(url.absoluteString)"
+            case .text(let url): return "text:\(url.absoluteString)"
+            case .quickLook(let url): return "quickLook:\(url.absoluteString)"
             }
+        }
+    }
+
+    private var filePresentation: Binding<FilePresentation?> {
+        Binding(
+            get: {
+                if let url = plistFileURL { return .plist(url) }
+                if let url = hexEditorFileURL { return .hex(url) }
+                if let url = textEditorFileURL { return .text(url) }
+                if let url = quickLookFileURL { return .quickLook(url) }
+                return nil
+            },
+            set: { presentation in
+                guard presentation == nil else { return }
+                plistFileURL = nil
+                hexEditorFileURL = nil
+                textEditorFileURL = nil
+                quickLookFileURL = nil
+            }
+        )
     }
 }
 
 // MARK: - QuickLook Preview
 
-struct QuickLookPreview: UIViewControllerRepresentable {
+/// QLPreviewController wrapped with its own close button. Embedded directly in
+/// a fullScreenCover, QLPreviewController shows no Done control of its own
+/// (UIKit only adds one when it presents the controller itself), which trapped
+/// the user inside the preview. The overlay button restores an explicit exit.
+struct QuickLookPreview: View {
     let fileURL: URL
-    
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        QLPreviewRepresentable(fileURL: fileURL)
+            .ignoresSafeArea()
+            .overlay(alignment: .topLeading) {
+                Button {
+                    dismiss()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(.white)
+                        .frame(width: 36, height: 36)
+                        .background(.ultraThinMaterial, in: Circle())
+                        .overlay(Circle().stroke(Color.white.opacity(0.25), lineWidth: 0.5))
+                }
+                .padding(.leading, 12)
+                .padding(.top, 4)
+                .accessibilityLabel("Close preview")
+            }
+    }
+}
+
+private struct QLPreviewRepresentable: UIViewControllerRepresentable {
+    let fileURL: URL
+
     func makeUIViewController(context: Context) -> QLPreviewController {
         let controller = QLPreviewController()
         controller.dataSource = context.coordinator
         return controller
     }
-    
+
     func updateUIViewController(_ uiViewController: QLPreviewController, context: Context) {}
-    
+
     func makeCoordinator() -> Coordinator {
         Coordinator(fileURL: fileURL)
     }
-    
+
     class Coordinator: NSObject, QLPreviewControllerDataSource {
         let fileURL: URL
-        
+
         init(fileURL: URL) {
             self.fileURL = fileURL
         }
-        
+
         func numberOfPreviewItems(in controller: QLPreviewController) -> Int {
             return 1
         }
-        
+
         func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem {
             return fileURL as QLPreviewItem
         }

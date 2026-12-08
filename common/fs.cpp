@@ -243,7 +243,6 @@ bool ZFile::CreateFolderV(const char* szPath, ...)
 	return CreateFolder(szFolder);
 }
 
-#ifndef ZSIGN_IOS
 int ZFile::RemoveFolderCallBack(const char* fpath, const struct stat* sb, int typeflag, struct FTW* ftwbuf)
 {
 	int ret = remove(fpath);
@@ -252,25 +251,26 @@ int ZFile::RemoveFolderCallBack(const char* fpath, const struct stat* sb, int ty
 	}
 	return ret;
 }
-#endif
 
 #if defined(ZSIGN_IOS)
+// nftw-based recursion is avoided on iOS; plain POSIX directory walking is
+// used instead (matches the engine's needs inside the app sandbox).
 static bool RemoveFolderRecursive(const string& strFolder)
 {
 	DIR* dir = opendir(strFolder.c_str());
 	if (NULL == dir) {
 		return false;
 	}
-	
+
 	dirent* ptr = readdir(dir);
 	while (NULL != ptr) {
 		if (0 == strcmp(ptr->d_name, ".") || 0 == strcmp(ptr->d_name, "..")) {
 			ptr = readdir(dir);
 			continue;
 		}
-		
+
 		string strPath = strFolder + "/" + ptr->d_name;
-		
+
 		bool bFolder = false;
 		if (DT_DIR == ptr->d_type) {
 			bFolder = true;
@@ -280,16 +280,16 @@ static bool RemoveFolderRecursive(const string& strFolder)
 				bFolder = true;
 			}
 		}
-		
+
 		if (bFolder) {
 			RemoveFolderRecursive(strPath);
 		}
 		remove(strPath.c_str());
-		
+
 		ptr = readdir(dir);
 	}
 	closedir(dir);
-	
+
 	remove(strFolder.c_str());
 	return true;
 }
@@ -312,10 +312,12 @@ bool ZFile::RemoveFolder(const char* szFolder)
 	shfs.fFlags = FOF_NOCONFIRMATION;
 	shfs.fFlags |= (FOF_SILENT | FOF_NOERRORUI);
 	return (0 == ::SHFileOperationA(&shfs));
-#elif defined(ZSIGN_IOS)
+#else
+#if defined(ZSIGN_IOS)
 	return RemoveFolderRecursive(string(szFolder));
 #else
 	return nftw(szFolder, RemoveFolderCallBack, 64, FTW_DEPTH | FTW_PHYS);
+#endif
 #endif
 }
 
@@ -426,18 +428,11 @@ string ZFile::GetFullPath(const char* szPath)
 		}
 		ZUtil::StringReplace(strPath, "/", "\\");
 #else
-	#if defined(ZSIGN_IOS)
-		// realpath may not work reliably in iOS sandbox; just use the path as-is
-		char path[PATH_MAX] = { 0 };
-		strncpy(path, szPath, PATH_MAX - 1);
-		strPath = path;
-#else
 		char path[PATH_MAX] = { 0 };
 		if (NULL != realpath(szPath, path)) {
 			strPath = path;
 		}
 		ZUtil::StringReplace(strPath, "//", "/");
-#endif
 #endif
 	}
 	return strPath;
@@ -511,7 +506,30 @@ const char* ZFile::GetTempFolder()
 				s_strTempFolder.pop_back();
 			}
 #else
+#ifdef ZSIGN_IOS
+			// The iOS app sandbox cannot write to /tmp; use the per-app
+			// temp directory provided by the system instead.
+			char szConfTemp[PATH_MAX] = { 0 };
+			size_t nConfLen = confstr(_CS_DARWIN_USER_TEMP_DIR, szConfTemp, sizeof(szConfTemp));
+			if (nConfLen > 0 && nConfLen <= sizeof(szConfTemp) && szConfTemp[0] != '\0') {
+				s_strTempFolder = szConfTemp;
+				while (!s_strTempFolder.empty() && s_strTempFolder.back() == '/') {
+					s_strTempFolder.pop_back();
+				}
+			}
+			if (s_strTempFolder.empty()) {
+				if (const char* szTmpDir = getenv("TMPDIR")) {
+					if (szTmpDir[0] != '\0') {
+						s_strTempFolder = szTmpDir;
+					}
+				}
+			}
+			if (s_strTempFolder.empty()) {
+				s_strTempFolder = "/tmp";
+			}
+#else
 			s_strTempFolder = "/tmp";
+#endif
 #endif
 		});
 	}

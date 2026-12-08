@@ -25,6 +25,7 @@ final class AISettings: Codable {
     }
 
     private let storageKey = "ai.settings"
+    private var activationPolicyVersion = 1
 
     init() {
         load()
@@ -44,6 +45,15 @@ final class AISettings: Codable {
         self.defaultAction = decoded.defaultAction
         self.sendContextByDefault = decoded.sendContextByDefault
         self.showAssistantInSettings = decoded.showAssistantInSettings
+        // Repair configurations saved by versions that never activated a provider.
+        if decoded.activationPolicyVersion == 0, activeProvider == nil, let first = providerConfigs.first {
+            setActiveProvider(id: first.id)
+        } else {
+            for i in providerConfigs.indices {
+                providerConfigs[i].isActive = providerConfigs[i].id == activeProviderID
+            }
+        }
+        save()
     }
 
     func resetToDefaults() {
@@ -72,7 +82,11 @@ final class AISettings: Codable {
 
     func addProvider(_ config: AIProviderConfiguration) {
         providerConfigs.append(config)
-        save()
+        if activeProvider == nil || config.isActive {
+            setActiveProvider(id: config.id)
+        } else {
+            save()
+        }
     }
 
     func updateProvider(_ config: AIProviderConfiguration) {
@@ -84,12 +98,17 @@ final class AISettings: Codable {
     func deleteProvider(id: UUID) {
         providerConfigs.removeAll { $0.id == id }
         if activeProviderID == id {
-            activeProviderID = nil
+            if let next = providerConfigs.first {
+                setActiveProvider(id: next.id)
+            } else {
+                activeProviderID = nil
+            }
         }
         save()
     }
 
     func setActiveProvider(id: UUID) {
+        guard providerConfigs.contains(where: { $0.id == id }) else { return }
         activeProviderID = id
         for i in providerConfigs.indices {
             providerConfigs[i].isActive = providerConfigs[i].id == id
@@ -106,7 +125,7 @@ final class AISettings: Codable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case activeProviderID, providerConfigs, defaultAction, sendContextByDefault, showAssistantInSettings
+        case activeProviderID, providerConfigs, defaultAction, sendContextByDefault, showAssistantInSettings, activationPolicyVersion
     }
 
     func encode(to encoder: Encoder) throws {
@@ -116,6 +135,7 @@ final class AISettings: Codable {
         try container.encode(defaultAction, forKey: .defaultAction)
         try container.encode(sendContextByDefault, forKey: .sendContextByDefault)
         try container.encode(showAssistantInSettings, forKey: .showAssistantInSettings)
+        try container.encode(activationPolicyVersion, forKey: .activationPolicyVersion)
     }
 
     required init(from decoder: Decoder) throws {
@@ -125,5 +145,6 @@ final class AISettings: Codable {
         defaultAction = try container.decodeIfPresent(AIAction.self, forKey: .defaultAction) ?? .explain
         sendContextByDefault = try container.decodeIfPresent(Bool.self, forKey: .sendContextByDefault) ?? false
         showAssistantInSettings = try container.decodeIfPresent(Bool.self, forKey: .showAssistantInSettings) ?? true
+        activationPolicyVersion = try container.decodeIfPresent(Int.self, forKey: .activationPolicyVersion) ?? 0
     }
 }

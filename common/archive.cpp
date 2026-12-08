@@ -292,7 +292,7 @@ bool Zip::Extract(const char* zip_file, const char* output_folder)
 	ZFile::RemoveFolder(output_folder);
 	if (!_Extract(zip_file, output_folder)) {
 		ZFile::RemoveFolder(output_folder);
-		return true; // Return true so caller doesn't treat empty extraction as failure
+		return false;
 	}
 	return true;
 }

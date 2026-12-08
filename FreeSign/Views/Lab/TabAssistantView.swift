@@ -59,7 +59,7 @@ struct TabAssistantButton: View {
             Image(systemName: "brain")
                 .font(.system(size: 16, weight: .medium))
                 .foregroundColor(ThemeManager.shared.accentColor)
-                .frame(minWidth: 32, minHeight: 32)
+                .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -80,19 +80,27 @@ struct TabAssistantView: View {
     let sourceView: String
     let summary: String
     var details: [String: Any] = [:]
+    var isWorkstation = false
 
     @Environment(\.dismiss) private var dismiss
     @State private var messages: [AIMessage] = []
     @State private var inputText = ""
     @State private var isGenerating = false
     @State private var requestTask: Task<Void, Never>?
+    /// Partial assistant response shown live while the provider stream is open.
+    /// Finalized into a persisted message once the stream completes.
+    @State private var streamingText: String?
 
-    private let quickActions: [AIAction] = [.explain, .summarize, .analyze, .suggest, .findIssues]
-
+    // The AI tab is a plain chat. Explain / Summarize / Analyze prompts stay on
+    // the per-tab brain button, which already builds them from tab context.
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                contextBanner
+                if isWorkstation {
+                    workstationProviderBar
+                } else {
+                    contextBanner
+                }
 
                 Divider().background(AppColors.cardBorder)
 
@@ -100,13 +108,18 @@ struct TabAssistantView: View {
                     ScrollView {
                         VStack(spacing: 12) {
                             if messages.isEmpty {
-                                quickActionsGrid
+                                emptyChatPrompt
                             } else {
                                 ForEach(messages) { message in
                                     messageBubble(message)
                                         .id(message.id)
                                 }
-                                if isGenerating {
+                            }
+                            if isGenerating {
+                                if let streamingText, !streamingText.isEmpty {
+                                    messageBubble(.assistant(streamingText))
+                                        .id("streaming")
+                                } else {
                                     HStack(spacing: 8) {
                                         ProgressView().tint(ThemeManager.shared.accentColor)
                                         Text("Thinking…")
@@ -129,20 +142,42 @@ struct TabAssistantView: View {
                     .onChange(of: isGenerating) { _ in
                         scrollToLatest(using: proxy)
                     }
+                    .onChange(of: streamingText) { _ in
+                        scrollToLatest(using: proxy)
+                    }
                 }
 
                 inputBar
             }
-            .background(AppColors.background)
-            .navigationTitle("Lab Assistant")
+            .background(ThemeManager.shared.backgroundView.allowsHitTesting(false))
+            .navigationTitle(isWorkstation ? "AI Workstation" : "Lab Assistant")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") {
-                        requestTask?.cancel()
-                        dismiss()
-                    }
+                if !isWorkstation {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Done") {
+                            requestTask?.cancel()
+                            dismiss()
+                        }
                         .foregroundColor(AppColors.secondaryText)
+                    }
+                } else {
+                    ToolbarItem(placement: .primaryAction) {
+                        NavigationLink {
+                            LabNotebookView()
+                        } label: {
+                            Image(systemName: "clock.arrow.circlepath")
+                        }
+                        .accessibilityLabel("Saved conversations")
+                    }
+                    ToolbarItem(placement: .primaryAction) {
+                        NavigationLink {
+                            AssistantSettingsView()
+                        } label: {
+                            Image(systemName: "slider.horizontal.3")
+                        }
+                        .accessibilityLabel("AI providers and settings")
+                    }
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Button(role: .destructive) {
@@ -159,12 +194,50 @@ struct TabAssistantView: View {
         .task(id: sourceView) {
             messages = AIService.shared.messages(for: sourceView)
         }
+        .onChange(of: AIService.shared.conversations.map(\.updatedAt)) { _, _ in
+            if !isGenerating {
+                messages = AIService.shared.messages(for: sourceView)
+            }
+        }
         .onDisappear {
             requestTask?.cancel()
         }
     }
 
     // MARK: - Context banner
+
+    private var workstationProviderBar: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "brain")
+                .foregroundStyle(ThemeManager.shared.accentColor)
+            if let provider = AISettings.shared.activeProvider {
+                Menu {
+                    ForEach(AISettings.shared.providerConfigs) { config in
+                        Button {
+                            AISettings.shared.setActiveProvider(id: config.id)
+                            AIService.shared.refreshActiveProvider()
+                        } label: {
+                            Label(config.name, systemImage: config.id == provider.id ? "checkmark.circle.fill" : "circle")
+                        }
+                    }
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(provider.name).font(AppFont.body)
+                        Text(provider.modelName).font(AppFont.caption).foregroundStyle(AppColors.secondaryText)
+                    }
+                    Image(systemName: "chevron.down").font(.caption)
+                }
+                .disabled(isGenerating)
+                .accessibilityLabel("Active provider: \(provider.name). Switch provider")
+            } else {
+                NavigationLink("Add AI Provider") { AssistantSettingsView() }
+            }
+            Spacer()
+        }
+        .frame(minHeight: 44)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+    }
 
     private var contextBanner: some View {
         HStack(alignment: .top, spacing: 10) {
@@ -189,50 +262,24 @@ struct TabAssistantView: View {
         .background(AppColors.surface.opacity(0.6))
     }
 
-    // MARK: - Quick actions
+    // MARK: - Empty state
 
-    private var quickActionsGrid: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("What would you like help with?")
+    /// What an empty conversation shows instead of the old quick-action list.
+    private var emptyChatPrompt: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "bubble.left.and.bubble.right")
+                .font(.system(size: 36))
+                .foregroundColor(AppColors.disabledText)
+            Text("Start a conversation")
                 .font(AppFont.body.bold())
                 .foregroundColor(AppColors.primaryText)
-
-            ForEach(quickActions, id: \.self) { action in
-                Button {
-                    runQuickAction(action)
-                } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: action.icon)
-                            .font(.system(size: 16))
-                            .foregroundColor(ThemeManager.shared.accentColor)
-                            .frame(width: 24)
-
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(action.displayName)
-                                .font(AppFont.body)
-                                .foregroundColor(AppColors.primaryText)
-                            Text(action.promptHint)
-                                .font(AppFont.small)
-                                .foregroundColor(AppColors.secondaryText)
-                                .multilineTextAlignment(.leading)
-                        }
-
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundColor(AppColors.disabledText)
-                    }
-                    .padding(14)
-                    .background(AppColors.surface)
-                    .clipShape(RoundedRectangle(cornerRadius: 14))
-                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppColors.cardBorder, lineWidth: 1))
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(isGenerating)
-            }
+            Text("Ask anything — use the brain icon on any tab\nto explain, summarize, or analyze that screen.")
+                .font(AppFont.small)
+                .foregroundColor(AppColors.secondaryText)
+                .multilineTextAlignment(.center)
         }
-        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 48)
     }
 
     // MARK: - Messages
@@ -292,6 +339,7 @@ struct TabAssistantView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 20))
                 .overlay(RoundedRectangle(cornerRadius: 20).stroke(AppColors.cardBorder, lineWidth: 1))
                 .disabled(isGenerating)
+                .accessibilityIdentifier("assistant.input")
                 .submitLabel(.send)
                 .onSubmit { sendQuestion() }
 
@@ -299,6 +347,7 @@ struct TabAssistantView: View {
                 Image(systemName: "arrow.up.circle.fill")
                     .font(.system(size: 32))
                     .foregroundColor(canSend ? ThemeManager.shared.accentColor : AppColors.disabledText)
+                    .frame(width: 44, height: 44)
             }
             .buttonStyle(.plain)
             .disabled(!canSend)
@@ -314,19 +363,6 @@ struct TabAssistantView: View {
     }
 
     // MARK: - Actions
-
-    private func runQuickAction(_ action: AIAction) {
-        guard !isGenerating else { return }
-        guard AISettings.shared.hasActiveProvider else {
-            append(.assistant("Please configure and activate an AI provider in Settings → Lab Assistant to use this feature."))
-            return
-        }
-
-        let history = messages
-        append(.user("\(action.displayName) this tab"))
-        isGenerating = true
-        performRequest(action: action, question: nil, history: history)
-    }
 
     private func sendQuestion() {
         let question = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -361,7 +397,10 @@ struct TabAssistantView: View {
                 )
                 try await consume(stream)
             } catch is CancellationError {
-                await MainActor.run { isGenerating = false }
+                await MainActor.run {
+                    streamingText = nil
+                    isGenerating = false
+                }
             } catch {
                 await fail(with: error)
             }
@@ -372,11 +411,14 @@ struct TabAssistantView: View {
         var fullResponse = ""
         for try await chunk in stream {
             fullResponse += chunk
+            let partial = fullResponse
+            await MainActor.run { streamingText = partial }
         }
         guard !fullResponse.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw AIError.emptyResponse
         }
         await MainActor.run {
+            streamingText = nil
             append(.assistant(fullResponse))
             isGenerating = false
         }
@@ -384,6 +426,7 @@ struct TabAssistantView: View {
 
     private func fail(with error: Error) async {
         await MainActor.run {
+            streamingText = nil
             append(.assistant("Unable to respond: \(error.localizedDescription)"))
             isGenerating = false
         }
@@ -403,36 +446,14 @@ struct TabAssistantView: View {
     private func scrollToLatest(using proxy: ScrollViewProxy) {
         DispatchQueue.main.async {
             if isGenerating {
-                proxy.scrollTo("thinking", anchor: .bottom)
+                if streamingText != nil {
+                    proxy.scrollTo("streaming", anchor: .bottom)
+                } else {
+                    proxy.scrollTo("thinking", anchor: .bottom)
+                }
             } else if let id = messages.last?.id {
                 proxy.scrollTo(id, anchor: .bottom)
             }
-        }
-    }
-}
-
-// MARK: - Action presentation helpers
-
-extension AIAction {
-    var icon: String {
-        switch self {
-        case .explain: return "questionmark.circle"
-        case .analyze: return "magnifyingglass"
-        case .suggest: return "lightbulb"
-        case .summarize: return "text.alignleft"
-        case .findIssues: return "exclamationmark.triangle"
-        case .custom: return "brain"
-        }
-    }
-
-    var promptHint: String {
-        switch self {
-        case .explain: return "Explain what is shown and how it works"
-        case .analyze: return "Analyze the visible items for problems or insights"
-        case .suggest: return "Suggest practical next steps"
-        case .summarize: return "Give a concise tab summary"
-        case .findIssues: return "Look for warnings, gaps, or risky configuration"
-        case .custom: return "Ask a custom question"
         }
     }
 }

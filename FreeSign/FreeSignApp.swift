@@ -17,6 +17,10 @@ struct FreeSignApp: App {
         
         // Apply theme after fonts
         ThemeManager.shared.applyTheme()
+
+        // Start (or continue) the on-device import diagnostics trail. Written to
+        // Documents/Diagnostics so a sideloaded build can report its own failures.
+        ImportDiagnostics.shared.beginSessionIfNeeded()
     }
     
     var body: some Scene {
@@ -40,6 +44,8 @@ class AppDelegate: NSObject, UIApplicationDelegate {
     // Must copy synchronously — the sandbox extension is only guaranteed valid
     // during this callback. FileImporter dedupes against SwiftUI's onOpenURL.
     func application(_ app: UIApplication, open url: URL, options: [UIApplication.OpenURLOptionsKey : Any] = [:]) -> Bool {
+        ImportDiagnostics.shared.logSection("HANDOFF: AppDelegate open url")
+        ImportDiagnostics.shared.logFileFacts("handoff url", url: url)
         return FileImporter.shared.handleFileURL(url)
     }
     

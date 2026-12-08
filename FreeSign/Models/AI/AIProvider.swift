@@ -49,9 +49,9 @@ enum AIProviderType: String, Codable, CaseIterable, Identifiable {
         switch self {
         // These defaults are editable in Lab Assistant. They use current,
         // stable text-capable model identifiers rather than retired aliases.
-        case .openAICompatible: return "gpt-5.6-luna"
+        case .openAICompatible: return "gpt-6-luna"
         case .gemini: return "gemini-3.8-flash"
-        case .anthropic: return "claude-sonnet-5"
+        case .anthropic: return "claude-sonnet-5-5"
         case .localModel: return ""
         case .custom: return ""
         }

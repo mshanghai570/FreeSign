@@ -60,7 +60,7 @@ struct DylibInjectionView: View {
                 }
             }
         }
-        .fileImporter(
+        .systemFileImporter(
             isPresented: $showFilePicker,
             allowedContentTypes: [
                 UTType("com.apple.mach-o.dynamic-shared-library"),

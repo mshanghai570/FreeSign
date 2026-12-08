@@ -21,8 +21,16 @@ final class FileImporter: ObservableObject {
 
     /// "Open with" events can reach both UIKit and SwiftUI. Keep a short
     /// dedupe window so a single external selection is never imported twice.
-    private var lastHandledURL: URL?
+    /// The same file can arrive with slightly different path spellings, so the
+    /// dedupe key is the standardized path.
+    private var lastHandledKey: String?
     private var lastHandledDate = Date.distantPast
+
+    private func importIdentityKey(for url: URL) -> String {
+        // Standardized path (resolves "." / ".." and redundant separators) so the
+        // same file is never imported twice when both UIKit and SwiftUI deliver it.
+        url.standardizedFileURL.path
+    }
 
     private init() {}
 
@@ -94,38 +102,49 @@ final class FileImporter: ObservableObject {
 
     /// Handles files delivered by the Files app, share sheet, document picker,
     /// or drag and drop. P12/PFX files first open a password sheet instead of
-    /// being incorrectly attempted with an empty password.
+    /// being incorrectly attempted with an empty password. Any other local file
+    /// is copied into Documents so it opens in the Files tab.
     @discardableResult
     func handleFileURL(_ url: URL) -> Bool {
-        if let last = lastHandledURL,
-           last == url,
+        ImportDiagnostics.shared.logSection("HANDLE EXTERNAL FILE URL")
+        ImportDiagnostics.shared.logFileFacts("handleFileURL input", url: url)
+        // The UIKit delegate and SwiftUI onOpenURL can deliver the same file
+        // back-to-back with different path spellings; normalize before comparing.
+        if let last = lastHandledKey,
+           last == importIdentityKey(for: url),
            Date().timeIntervalSince(lastHandledDate) < 3 {
             return true
         }
-        lastHandledURL = url
+        lastHandledKey = importIdentityKey(for: url)
         lastHandledDate = Date()
-
-        guard let fileType = Self.detectFileType(from: url) else {
-            lastImportError = "Unsupported file type: .\(url.pathExtension.isEmpty ? "unknown" : url.pathExtension)"
-            return false
-        }
-
         lastImportError = nil
+
         let accessed = url.startAccessingSecurityScopedResource()
         defer { if accessed { url.stopAccessingSecurityScopedResource() } }
 
         do {
-            switch fileType.contentType {
-            case "com.rsa.pkcs-12":
-                try prepareCertificateImport(from: url)
-            case "com.apple.itunes.ipa":
-                beginImport(localURL: try StorageManager.shared.storeIPA(from: url), contentType: fileType.contentType)
-            case "com.apple.mobileprovision":
-                beginImport(localURL: try StorageManager.shared.storeMobileProvision(from: url), contentType: fileType.contentType)
-            case "com.freesign.local-model":
-                beginImport(localURL: try StorageManager.shared.storeLocalModel(from: url), contentType: fileType.contentType)
-            default:
-                return false
+            if let fileType = Self.detectFileType(from: url) {
+                switch fileType.contentType {
+                case "com.rsa.pkcs-12":
+                    try prepareCertificateImport(from: url)
+                case "com.apple.itunes.ipa":
+                    beginImport(localURL: try StorageManager.shared.storeIPA(from: url), contentType: fileType.contentType)
+                case "com.apple.mobileprovision":
+                    beginImport(localURL: try StorageManager.shared.storeMobileProvision(from: url), contentType: fileType.contentType)
+                case "com.freesign.local-model":
+                    beginImport(localURL: try StorageManager.shared.storeLocalModel(from: url), contentType: fileType.contentType)
+                default:
+                    return false
+                }
+            } else {
+                // Generic local file → save it into Documents so it is openable
+                // from the Files tab instead of being silently rejected.
+                guard !url.hasDirectoryPath else {
+                    lastImportError = "This folder cannot be imported into FreeSign."
+                    return false
+                }
+                let localURL = try StorageManager.shared.storeDocument(from: url)
+                presentGenericImportResult(localURL: localURL)
             }
             return true
         } catch {
@@ -134,10 +153,61 @@ final class FileImporter: ObservableObject {
         }
     }
 
+    /// Shows the shared import progress sheet confirming a generic file landed
+    /// in Documents. Called on the main thread; no import task is required
+    /// because `storeDocument` already copied the file synchronously.
+    private func presentGenericImportResult(localURL: URL) {
+        currentFileURL = localURL
+        isImporting = true
+        importProgress = "Saved \(localURL.lastPathComponent) to Documents"
+        isImporting = false
+    }
+
+    /// Copies a P12/PFX into the app sandbox while the document picker's
+    /// security-scoped permission is valid. It does not present anything.
+    @discardableResult
+    func copyP12ForImport(from url: URL) throws -> URL {
+        ImportDiagnostics.shared.logSection("COPY P12 INTO SANDBOX")
+        ImportDiagnostics.shared.logFileFacts("copy source URL", url: url)
+
+        let accessed = url.startAccessingSecurityScopedResource()
+        ImportDiagnostics.shared.logCheck(
+            "security-scoped access",
+            "startAccessingSecurityScopedResource -> \(accessed)"
+        )
+        defer {
+            if accessed { url.stopAccessingSecurityScopedResource() }
+        }
+
+        do {
+            let destination = try StorageManager.shared.storeP12(from: url)
+            let size = (try? FileManager.default
+                .attributesOfItem(atPath: destination.path)[.size] as? Int64) ?? nil
+            ImportDiagnostics.shared.logSuccess(
+                "copied p12",
+                "dest=\(destination.path) bytes=\(size.map(String.init) ?? "?")"
+            )
+            if size == 0 {
+                // A zero-byte copy is the signature of a scoped-URL read that
+                // was denied: the file "succeeds" but is empty.
+                ImportDiagnostics.shared.noteFailure(
+                    "copied p12 is empty",
+                    "0 bytes at \(destination.path) — the source could not be read."
+                )
+                try? FileManager.default.removeItem(at: destination)
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            return destination
+        } catch {
+            ImportDiagnostics.shared.logError("copyP12ForImport", error: error)
+            throw error
+        }
+    }
+
     /// Queues a local P12/PFX selected from the Files tab. This follows the
     /// same password and validation path as an external "Open with FreeSign".
     func prepareCertificateImport(from url: URL) throws {
-        let localURL = try StorageManager.shared.storeP12(from: url)
+        let localURL = try copyP12ForImport(from: url)
         pendingCertificateFileName = url.lastPathComponent
         pendingCertificateURL = localURL
         importProgress = "Enter the certificate password to continue."
@@ -161,28 +231,52 @@ final class FileImporter: ObservableObject {
         isImporting = true
         importProgress = "Reading certificate…"
 
+        ImportDiagnostics.shared.logSection("IMPORT CERTIFICATE")
+        ImportDiagnostics.shared.logFileFacts("import source", url: url)
+        ImportDiagnostics.shared.logCheck(
+            "import parameters",
+            "passwordSupplied=\(!password.isEmpty) passwordLength=\(password.count)"
+        )
+
         Task.detached(priority: .userInitiated) {
             do {
-                let certInfo = try ZSignWrapper.certificateInfo(
+                ImportDiagnostics.shared.logCheck("about to parse p12 with engine", "path=\(url.path)")
+                let certInfo = try ZSignWrapper.readCertificateInfo(
                     fromP12: url.path,
                     password: password.isEmpty ? nil : password
                 )
+                ImportDiagnostics.shared.logSuccess(
+                    "engine parsed p12",
+                    "keys=\(certInfo.keys.compactMap { ($0 as? String) }.sorted().joined(separator: ","))"
+                )
+
                 let certificate = Self.makeCertificate(from: certInfo, localURL: url, password: password)
+                ImportDiagnostics.shared.logCheck(
+                    "built certificate model",
+                    "name=\(certificate.name) id=\(certificate.id)"
+                )
+
                 if !password.isEmpty {
                     let saved = await KeychainHelper.saveCertificatePassword(
                         certificateID: certificate.id,
                         password: password
                     )
+                    ImportDiagnostics.shared.logCheck("keychain password save", "result=\(saved)")
                     if !saved {
                         throw ImportError.securePasswordStorageFailed
                     }
                 }
                 await MainActor.run {
                     AppDataManager.shared.addCertificate(certificate)
+                    ImportDiagnostics.shared.logSuccess(
+                        "certificate added to app database",
+                        "total=\(AppDataManager.shared.certificates.count)"
+                    )
                     self.importProgress = "Certificate imported!"
                     self.isImporting = false
                 }
             } catch {
+                ImportDiagnostics.shared.logError("IMPORT CERTIFICATE FAILED", error: error)
                 try? FileManager.default.removeItem(at: url)
                 await MainActor.run {
                     self.lastImportError = "Failed to import certificate: \(error.localizedDescription)"

@@ -454,7 +454,7 @@ struct PlistValueEditorSheet: View {
             }
             .scrollContentBackground(.hidden)
             .background(AppColors.background.ignoresSafeArea())
-            .scrollDismissesKeyboard(.interactively)
+            .scrollDismissesKeyboard(.immediately)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -678,7 +678,7 @@ struct AddPlistItemView: View {
             }
             .scrollContentBackground(.hidden)
             .background(AppColors.background.ignoresSafeArea())
-            .scrollDismissesKeyboard(.interactively)
+            .scrollDismissesKeyboard(.immediately)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .principal) {

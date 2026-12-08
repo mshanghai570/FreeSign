@@ -20,15 +20,12 @@
 #else
 
 #include <unistd.h>
-#include <dirent.h>
-#include <sys/mman.h>
-#include <sys/time.h>
-
-#ifndef ZSIGN_IOS
 #include <ftw.h>
+#include <dirent.h>
 #include <libgen.h>
 #include <getopt.h>
-#endif
+#include <sys/mman.h>
+#include <sys/time.h>
 
 #define _fopen64(fp, path, mode) {fp = fopen(path, mode); }
 #define _fseeki64	fseeko

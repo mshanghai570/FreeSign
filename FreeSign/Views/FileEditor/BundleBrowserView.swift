@@ -50,7 +50,11 @@ struct BundleBrowserView: View {
         }
         .sheet(isPresented: $showReplaceIconPicker) {
             ImagePickerView { imageData in
-                try? editor.replaceAppIcon(in: extracted.appFolderPath, with: imageData)
+                do {
+                    _ = try editor.replaceAppIcon(in: extracted.appFolderPath, with: imageData)
+                } catch {
+                    print("FreeSign: failed to replace app icon: \(error.localizedDescription)")
+                }
                 loadFiles()
             }
         }

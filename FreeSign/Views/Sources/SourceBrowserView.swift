@@ -156,6 +156,12 @@ struct SourceBrowserView: View {
     // MARK: - Refresh
 
     private func refresh() async {
+        guard source.url.lowercased().hasPrefix("http://")
+                || source.url.lowercased().hasPrefix("https://") else {
+            refreshError = "This source was added from pasted JSON, so there is no URL to re-fetch."
+            showError = true
+            return
+        }
         isRefreshing = true
         let result = await SourceFetcher.shared.fetchSource(urlString: source.url)
         isRefreshing = false

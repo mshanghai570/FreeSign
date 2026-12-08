@@ -8,12 +8,18 @@ final class OpenAICompatibleProvider: AIProvider {
     let configuration: AIProviderConfiguration
 
     private let apiKey: String?
+    private let session: URLSession
 
-    init(configuration: AIProviderConfiguration, apiKey: String? = nil) {
+    init(
+        configuration: AIProviderConfiguration,
+        apiKey: String? = nil,
+        session: URLSession = .shared
+    ) {
         self.id = configuration.id
         self.name = configuration.name
         self.configuration = configuration
         self.apiKey = apiKey
+        self.session = session
     }
 
     func streamResponse(
@@ -30,7 +36,10 @@ final class OpenAICompatibleProvider: AIProvider {
         return AsyncThrowingStream { continuation in
             let task = Task {
                 do {
-                    let data = try await ProviderHTTPClient.perform(buildRequest(messages: messages))
+                    let data = try await ProviderHTTPClient.perform(
+                        buildRequest(messages: messages),
+                        session: session
+                    )
                     let response = try ProviderHTTPClient.decode(OpenAIResponse.self, from: data)
                     let text = response.choices.first?.message.content?
                         .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""

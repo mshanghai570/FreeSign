@@ -2,8 +2,10 @@ import SwiftUI
 
 // MARK: - Add Repositories View
 
-/// Lets users paste any number of repository URLs at once, fetches them concurrently,
-/// and shows per-URL results before confirming which ones to add.
+/// Lets users paste any number of repositories at once in any mix of formats —
+/// plain source URLs, Cydia/Sileo "deb https://host ./" lines, JSON containing
+/// source URLs, or complete AltStore/AltSource source JSON that is added
+/// directly — then shows per-entry results before confirming which ones to add.
 struct AddRepositoriesView: View {
     @Environment(\.dismiss) var dismiss
     @StateObject private var vm = AddRepositoriesVM()
@@ -37,16 +39,74 @@ final class AddRepositoriesVM: ObservableObject {
     // Input phase
     @Published var pasteText: String = ""
     @Published var urlStates: [URLFetchState] = []
+    /// Entry ids the user removed from the detected list.
+    @Published var excludedEntryIDs: Set<UUID> = []
 
-    // Computed from pasteText
+    // Paste parsing cache — parsed once per pasteText change, not per render.
+    private var parsedTextCache: String?
+    private var parsedEntriesCache: [PastedRepositoryEntry] = []
+
+    private var allPastedEntries: [PastedRepositoryEntry] {
+        if parsedTextCache != pasteText {
+            parsedTextCache = pasteText
+            parsedEntriesCache = SourceFetcher.parsePastedRepositories(from: pasteText)
+        }
+        return parsedEntriesCache
+    }
+
+    /// Everything currently detected and not removed: repository URLs to fetch
+    /// plus complete AltStore/AltSource JSON blobs to add directly.
+    var pastedEntries: [PastedRepositoryEntry] {
+        allPastedEntries
+            .filter { !excludedEntryIDs.contains($0.id) }
+            .filter { entry in
+                switch entry.kind {
+                case .repositoryURL(let url):
+                    return !AppDataManager.shared.sources.contains { $0.url == url }
+                case .inlineSource:
+                    return true
+                }
+            }
+    }
+
+    var urlEntryCount: Int { pastedEntries.filter { !$0.isInlineSource }.count }
+    var inlineEntryCount: Int { pastedEntries.filter { $0.isInlineSource }.count }
+    var hasInlineEntries: Bool { inlineEntryCount > 0 }
+
+    /// Human-readable detection summary for the status line.
+    var detectionSummary: String {
+        var parts: [String] = []
+        if urlEntryCount > 0 {
+            parts.append("\(urlEntryCount) source URL\(urlEntryCount == 1 ? "" : "s")")
+        }
+        if inlineEntryCount > 0 {
+            parts.append("\(inlineEntryCount) pasted JSON source\(inlineEntryCount == 1 ? "" : "s")")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    var actionButtonTitle: String {
+        guard !pastedEntries.isEmpty else { return "Nothing to Add" }
+        switch (urlEntryCount, inlineEntryCount) {
+        case (let urls, 0):
+            return "Fetch \(urls) Source\(urls == 1 ? "" : "s")"
+        case (0, let inline):
+            return "Read \(inline) Pasted Source\(inline == 1 ? "" : "s")"
+        default:
+            return "Fetch \(urlEntryCount) · Read \(inlineEntryCount)"
+        }
+    }
+
+    // Computed from pasteText — URLs that were detected but are already added.
     var detectedURLs: [String] {
-        SourceFetcher.extractURLs(from: pasteText)
-            .filter { url in !AppDataManager.shared.sources.contains { $0.url == url } }
-            .removingDuplicates()
+        allPastedEntries.compactMap {
+            if case .repositoryURL(let url) = $0.kind { return url }
+            return nil
+        }
     }
 
     var alreadyAddedCount: Int {
-        SourceFetcher.extractURLs(from: pasteText)
+        detectedURLs
             .filter { url in AppDataManager.shared.sources.contains { $0.url == url } }
             .count
     }
@@ -57,23 +117,50 @@ final class AddRepositoriesVM: ObservableObject {
 
     // MARK: - Actions
 
-    func removeURL(_ url: String) {
-        // Remove from pasteText by stripping the line containing this URL
-        let lines = pasteText.components(separatedBy: .newlines)
-        pasteText = lines.filter { !$0.contains(url) }.joined(separator: "\n")
+    func exclude(_ entry: PastedRepositoryEntry) {
+        excludedEntryIDs.insert(entry.id)
+    }
+
+    func clearPaste() {
+        pasteText = ""
+        excludedEntryIDs = []
     }
 
     func startFetch() {
-        guard !detectedURLs.isEmpty else { return }
-        urlStates = detectedURLs.map { URLFetchState(url: $0) }
+        let entries = pastedEntries
+        guard !entries.isEmpty else { return }
+
+        var states: [URLFetchState] = []
+        for entry in entries {
+            switch entry.kind {
+            case .repositoryURL(let url):
+                states.append(URLFetchState(url: url))
+            case .inlineSource(let json, let name):
+                states.append(URLFetchState(
+                    url: SourceFetcher.inlineSourceURL(id: entry.id),
+                    displayName: name,
+                    inlineJSON: json
+                ))
+            }
+        }
+        urlStates = states
         phase = .fetching
 
         Task {
             await withTaskGroup(of: Void.self) { group in
-                for (i, url) in detectedURLs.enumerated() {
-                    group.addTask { [weak self] in
-                        guard let self else { return }
-                        await self.fetchOne(index: i, url: url)
+                for (i, state) in states.enumerated() {
+                    if let json = state.inlineJSON {
+                        let name = state.displayName
+                        group.addTask { [weak self] in
+                            guard let self else { return }
+                            await self.parseInlineOne(index: i, json: json, displayName: name)
+                        }
+                    } else {
+                        let url = state.url
+                        group.addTask { [weak self] in
+                            guard let self else { return }
+                            await self.fetchOne(index: i, url: url)
+                        }
                     }
                 }
             }
@@ -91,9 +178,41 @@ final class AddRepositoriesVM: ObservableObject {
         }
     }
 
+    /// "Fetches" a pasted AltStore/AltSource JSON blob by parsing it locally —
+    /// no network round-trip is needed.
+    private func parseInlineOne(index: Int, json: String, displayName: String?) async {
+        await MainActor.run { urlStates[index].isLoading = true }
+        guard index < urlStates.count else { return }
+        let pseudoURL = urlStates[index].url
+        let fallbackName = displayName ?? "Pasted Repository"
+        let result: SourceFetchResult
+        do {
+            let source = try await SourceFetcher.shared.parsePastedSource(
+                jsonText: json,
+                sourceURL: pseudoURL,
+                fallbackName: fallbackName
+            )
+            result = SourceFetchResult(url: pseudoURL, source: source, error: nil)
+        } catch {
+            result = SourceFetchResult(url: pseudoURL, source: nil, error: error.localizedDescription)
+        }
+        await MainActor.run {
+            urlStates[index].isLoading = false
+            urlStates[index].fetchResult = result
+        }
+    }
+
     func retryFailed() {
-        let failed = failedResults.map { $0.url }
-        pasteText = failed.joined(separator: "\n")
+        var parts: [String] = []
+        for state in failedResults {
+            if let json = state.inlineJSON {
+                parts.append(json)
+            } else {
+                parts.append(state.url)
+            }
+        }
+        pasteText = parts.joined(separator: "\n\n")
+        excludedEntryIDs = []
         urlStates = []
         phase = .input
     }
@@ -113,6 +232,10 @@ final class AddRepositoriesVM: ObservableObject {
 struct URLFetchState: Identifiable {
     var id: String { url }
     let url: String
+    /// Human-readable name for inline (pasted JSON) sources.
+    var displayName: String? = nil
+    /// Raw JSON for inline sources; parsed locally instead of fetched.
+    var inlineJSON: String? = nil
     var isLoading: Bool = false
     var fetchResult: SourceFetchResult? = nil
 
@@ -120,8 +243,10 @@ struct URLFetchState: Identifiable {
     var succeeded:  Bool { fetchResult?.succeeded == true }
     var errorText:  String? { fetchResult?.error }
 
+    var isInlineSource: Bool { inlineJSON != nil }
+
     var displayHost: String {
-        URL(string: url)?.host ?? url
+        displayName ?? URL(string: url)?.host ?? url
     }
 }
 
@@ -183,7 +308,7 @@ private struct InputPhaseView: View {
                                 )
 
                             if vm.pasteText.isEmpty {
-                                Text("Paste one URL per line, or space/comma-separated.\ne.g.\nhttps://ipa.store/apps.json\nhttps://altstore.io/apps.json")
+                                Text("Paste any mix of:\n• Source URLs — lines, commas, or \"deb https://host ./\" repo lines\n• JSON containing source URLs, e.g. {\"sources\": [\"https://a/apps.json\"]}\n• AltStore / AltSource source JSON — added directly from its apps")
                                     .font(AppFont.mono)
                                     .foregroundColor(AppColors.disabledText)
                                     .padding(14 + 5)  // match TextEditor padding + inset
@@ -193,17 +318,17 @@ private struct InputPhaseView: View {
 
                         // Status line
                         HStack(spacing: 8) {
-                            if vm.detectedURLs.isEmpty && vm.pasteText.isEmpty {
-                                Text("Paste URLs above to get started")
+                            if vm.pastedEntries.isEmpty && vm.pasteText.isEmpty {
+                                Text("Paste sources above to get started")
                                     .font(AppFont.small)
                                     .foregroundColor(AppColors.disabledText)
                             } else {
-                                if vm.detectedURLs.isEmpty && !vm.pasteText.isEmpty {
-                                    Label("No valid URLs detected", systemImage: "exclamationmark.circle")
+                                if vm.pastedEntries.isEmpty && !vm.pasteText.isEmpty {
+                                    Label("Nothing recognized — paste source URLs or source JSON", systemImage: "exclamationmark.circle")
                                         .font(AppFont.small)
                                         .foregroundColor(AppColors.warning)
                                 } else {
-                                    Label("\(vm.detectedURLs.count) new URL\(vm.detectedURLs.count == 1 ? "" : "s") detected",
+                                    Label("\(vm.detectionSummary) detected",
                                           systemImage: "checkmark.circle.fill")
                                         .font(AppFont.small)
                                         .foregroundColor(AppColors.success)
@@ -218,7 +343,7 @@ private struct InputPhaseView: View {
                             }
                             Spacer()
                             if !vm.pasteText.isEmpty {
-                                Button("Clear") { vm.pasteText = "" }
+                                Button("Clear") { vm.clearPaste() }
                                     .font(AppFont.small)
                                     .foregroundColor(AppColors.destructive)
                             }
@@ -227,25 +352,25 @@ private struct InputPhaseView: View {
                     }
                     .padding(.horizontal, 16)
 
-                    // ── URL chips ──────────────────────────────────────────
-                    if !vm.detectedURLs.isEmpty {
+                    // ── Entry chips ──────────────────────────────────────────
+                    if !vm.pastedEntries.isEmpty {
                         VStack(alignment: .leading, spacing: 10) {
-                            Text("Will be fetched:")
+                            Text("Ready to add:")
                                 .font(AppFont.caption)
                                 .foregroundColor(AppColors.secondaryText)
                                 .padding(.horizontal, 20)
 
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(spacing: 8) {
-                                    ForEach(vm.detectedURLs, id: \.self) { url in
-                                        URLChip(url: url) { vm.removeURL(url) }
+                                    ForEach(vm.pastedEntries) { entry in
+                                        SourceEntryChip(entry: entry) { vm.exclude(entry) }
                                     }
                                 }
                                 .padding(.horizontal, 16)
                             }
                         }
                         .transition(.opacity.combined(with: .move(edge: .top)))
-                        .animation(.easeOut(duration: 0.2), value: vm.detectedURLs.count)
+                        .animation(.easeOut(duration: 0.2), value: vm.pastedEntries.count)
                     }
 
                     // ── Quick-add known repos ──────────────────────────────
@@ -258,7 +383,7 @@ private struct InputPhaseView: View {
                     }
                 }
             }
-            .scrollDismissesKeyboard(.interactively)
+            .scrollDismissesKeyboard(.immediately)
 
             // ── Bottom action bar ──────────────────────────────────────────
             VStack(spacing: 10) {
@@ -267,15 +392,13 @@ private struct InputPhaseView: View {
                     vm.startFetch()
                 } label: {
                     HStack(spacing: 8) {
-                        Image(systemName: "arrow.down.circle.fill")
-                        Text(vm.detectedURLs.isEmpty
-                             ? "No URLs to Fetch"
-                             : "Fetch \(vm.detectedURLs.count) Source\(vm.detectedURLs.count == 1 ? "" : "s")")
+                        Image(systemName: vm.hasInlineEntries ? "doc.text.badge.arrow.down" : "arrow.down.circle.fill")
+                        Text(vm.actionButtonTitle)
                     }
                 }
                 .appPrimaryButton()
-                .disabled(vm.detectedURLs.isEmpty)
-                .opacity(vm.detectedURLs.isEmpty ? 0.4 : 1)
+                .disabled(vm.pastedEntries.isEmpty)
+                .opacity(vm.pastedEntries.isEmpty ? 0.4 : 1)
                 .padding(.horizontal, 16)
             }
             .padding(.vertical, 16)
@@ -316,11 +439,13 @@ private struct FetchingPhaseView: View {
                     .frame(height: 4)
                     .padding(.horizontal, 20)
 
-                Text("Fetching \(doneCount) / \(totalCount)…")
+                Text("Processing \(doneCount) / \(totalCount)…")
                     .font(AppFont.headline)
                     .foregroundColor(AppColors.primaryText)
 
-                Text("Querying repositories in parallel")
+                Text(vm.urlStates.contains { $0.isInlineSource }
+                     ? "Fetching repositories and reading pasted JSON"
+                     : "Querying repositories in parallel")
                     .font(AppFont.caption)
                     .foregroundColor(AppColors.secondaryText)
             }
@@ -441,21 +566,32 @@ private struct ResultsPhaseView: View {
     }
 }
 
-// MARK: - URL Chip
+// MARK: - Entry Chip
 
-private struct URLChip: View {
-    let url: String
+private struct SourceEntryChip: View {
+    let entry: PastedRepositoryEntry
     let onRemove: () -> Void
 
-    var host: String { URL(string: url)?.host ?? url }
+    private var title: String {
+        switch entry.kind {
+        case .repositoryURL(let url):
+            return URL(string: url)?.host ?? url
+        case .inlineSource(_, let name):
+            return name
+        }
+    }
+
+    private var icon: String {
+        entry.isInlineSource ? "doc.text" : "globe"
+    }
 
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: "globe")
+            Image(systemName: icon)
                 .font(.system(size: 11))
                 .foregroundColor(AppColors.accent)
 
-            Text(host)
+            Text(title)
                 .font(AppFont.small)
                 .foregroundColor(AppColors.primaryText)
                 .lineLimit(1)
@@ -489,7 +625,7 @@ private struct FetchProgressRow: View {
                     .font(AppFont.subhead)
                     .foregroundColor(AppColors.primaryText)
                     .lineLimit(1)
-                Text(state.url)
+                Text(state.isInlineSource ? "Pasted JSON · added directly" : state.url)
                     .font(AppFont.small)
                     .foregroundColor(AppColors.disabledText)
                     .lineLimit(1)

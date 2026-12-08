@@ -7,17 +7,28 @@ struct CertificatesView: View {
     @StateObject private var dataManager  = AppDataManager.shared
     var embeddedInSettings: Bool = false
 
-    // Single file picker — tracks which import type is in progress
+    // Which import type the next picker selection belongs to
     enum PickerMode { case p12, mobileprovision }
-    @State private var showFilePicker     = false
     @State private var pickerMode: PickerMode = .p12
 
-    @State private var pendingP12URL: URL?
     @State private var isImporting        = false
     @State private var importStatus       = ""
     @State private var importError: String?
     @State private var showImportError    = false
     @State private var selectedCertID: UUID?
+
+    @State private var presentedSheet: CertificateSheet?
+
+    private enum CertificateSheet: Identifiable {
+        case diagnostics, localPicker
+        var id: String {
+            switch self {
+            case .diagnostics: return "diagnostics"
+            case .localPicker: return "localPicker"
+            }
+        }
+    }
+    @State private var pendingLocalCertURL: URL?
 
     // Use specific UTTypes for each file type to ensure proper file selection
     private var p12ContentTypes: [UTType] {
@@ -43,30 +54,18 @@ struct CertificatesView: View {
 
     var body: some View {
         certificateContent
-            .fileImporter(
-                isPresented: $showFilePicker,
-                allowedContentTypes: pickerMode == .p12 ? p12ContentTypes : mobileProvisionContentTypes,
-                allowsMultipleSelection: false
-            ) { result in
-                handlePickerResult(result)
-            }
-            .sheet(isPresented: Binding(
-                get: { pendingP12URL != nil },
-                set: { if !$0 { pendingP12URL = nil } }
-            )) {
-                if let url = pendingP12URL {
-                    P12PasswordEntryView(
-                        fileName: url.lastPathComponent,
-                        onCancel: {
-                            try? FileManager.default.removeItem(at: url)
-                        },
-                        onImport: { password in
-                            importP12(fromLocalURL: url, password: password)
-                        }
-                    )
+            .sheet(item: $presentedSheet, onDismiss: finishPresentation) { sheet in
+                switch sheet {
+                case .diagnostics:
+                    NavigationStack { DiagnosticsView() }
+                case .localPicker:
+                    LocalCertificatePickerView { url in
+                        pendingLocalCertURL = url
+                    }
                 }
             }
             .alert("Import Failed", isPresented: $showImportError, presenting: importError) { _ in
+                Button("View Import Log") { presentedSheet = .diagnostics }
                 Button("OK", role: .cancel) {}
             } message: { msg in Text(msg) }
     }
@@ -80,10 +79,20 @@ struct CertificatesView: View {
             .appNavigationTitle("Certificates")
             .appNavigationStyle()
             .toolbar { toolbarContent }
+            .onAppear {
+                // Proves navigation from Settings actually completed, which is
+                // what separates a tap problem from an import problem.
+                ImportDiagnostics.shared.logSection("CERTIFICATES SCREEN APPEARED")
+                ImportDiagnostics.shared.logCheck(
+                    "screen state",
+                    "embeddedInSettings=\(embeddedInSettings) existingCerts=\(dataManager.certificates.count)"
+                )
+            }
     }
 
     private var certificatesContent: some View {
         ZStack {
+            ThemeManager.shared.backgroundView.allowsHitTesting(false)
             Group {
                 if dataManager.certificates.isEmpty {
                     EmptyStateView(
@@ -116,8 +125,20 @@ struct CertificatesView: View {
     // MARK: - Open picker helper
 
     private func openPicker(_ mode: PickerMode) {
-        pickerMode    = mode
-        showFilePicker = true
+        pickerMode = mode
+        // Presented from UIKit (SystemDocumentPicker) rather than SwiftUI's
+        // .fileImporter: the SwiftUI presentation was being requested and then
+        // silently dropped, which left no callback and no error to report.
+        // The P12 list includes a generic data fallback for Files providers;
+        // provisioning profiles retain the broad .item match.
+        let contentTypes = mode == .p12 ? p12ContentTypes : [.item]
+        SystemDocumentPicker.shared.present(
+            contentTypes: contentTypes,
+            allowsMultiple: false,
+            caller: "certificates.\(mode == .p12 ? "p12" : "profile")"
+        ) { result in
+            handlePickerResult(result)
+        }
     }
 
     // MARK: - Toolbar
@@ -125,20 +146,13 @@ struct CertificatesView: View {
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
         ToolbarItem(placement: .primaryAction) {
-            Button {
-                openPicker(.p12)
-            } label: {
-                Label("Import P12 Certificate", systemImage: "key.fill")
-            }
-            .accessibilityIdentifier("certificates.importP12")
-        }
-        ToolbarItem(placement: .primaryAction) {
             Menu {
                 Button {
                     openPicker(.p12)
                 } label: {
                     Label("Import P12 Certificate", systemImage: "key.fill")
                 }
+                .accessibilityIdentifier("certificates.importP12")
                 if !dataManager.certificates.isEmpty {
                     Button {
                         selectedCertID = dataManager.certificates.first?.id
@@ -148,11 +162,40 @@ struct CertificatesView: View {
                     }
                     .accessibilityIdentifier("certificates.importProfile")
                 }
+
+                Divider()
+
+                // Bypasses the system document picker entirely. If the picker is
+                // what is failing, this still imports from the app's own storage.
+                Button {
+                    ImportDiagnostics.shared.log("certificates: open in-app file chooser")
+                    presentedSheet = .localPicker
+                } label: {
+                    Label("Choose from App Files", systemImage: "folder.badge.gearshape")
+                }
+                .accessibilityIdentifier("certificates.importFromAppFiles")
             } label: {
                 Image(systemName: "plus")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundColor(AppColors.accent)
             }
+            .accessibilityLabel("Add Certificate")
+            .accessibilityIdentifier("certificates.add")
+        }
+        ToolbarItem(placement: .primaryAction) {
+            Button {
+                ImportDiagnostics.shared.log("certificates: open diagnostics viewer")
+                presentedSheet = .diagnostics
+            } label: {
+                Image(systemName: ImportDiagnostics.shared.failureCount > 0
+                      ? "exclamationmark.triangle"
+                      : "stethoscope")
+                    .foregroundColor(ImportDiagnostics.shared.failureCount > 0
+                                     ? AppColors.warning
+                                     : AppColors.secondaryText)
+            }
+            .accessibilityLabel("Import Diagnostics")
+            .accessibilityIdentifier("certificates.diagnostics")
         }
         ToolbarItem(placement: .primaryAction) {
             TabAssistantButton(sourceView: "Certificates", summary: certificatesAssistantSummary)
@@ -168,9 +211,8 @@ struct CertificatesView: View {
                     CertificateCard(
                         cert: cert,
                         onAddProfile: {
-                            selectedCertID  = cert.id
-                            pickerMode = .mobileprovision
-                            showFilePicker = true
+                            selectedCertID = cert.id
+                            openPicker(.mobileprovision)
                         },
                         onDelete: {
                             withAnimation { dataManager.removeCertificate(cert) }
@@ -191,34 +233,33 @@ struct CertificatesView: View {
         switch result {
         case .failure(let e):
             let code = (e as NSError).code
-            // -1 = user cancelled in UIDocumentPickerViewController; ignore it
-            if code != NSUserCancelledError && code != -1 {
+            if code == NSUserCancelledError || code == -1 {
+                ImportDiagnostics.shared.logCheck(
+                    "certificates: picker cancelled by user",
+                    "\(code) (no file chosen — this is not an app error)"
+                )
+            } else {
+                ImportDiagnostics.shared.logError("certificates: picker returned failure", error: e)
                 showError("Could not open file: \(e.localizedDescription)")
             }
 
         case .success(let urls):
-            guard let url = urls.first else { return }
+            ImportDiagnostics.shared.log(
+                "certificates: picker returned success",
+                "count=\(urls.count) mode=\(pickerMode == .p12 ? "p12" : "mobileprovision")"
+            )
+            guard let url = urls.first else {
+                ImportDiagnostics.shared.noteFailure(
+                    "certificates: picker returned an empty selection",
+                    "The picker reported success but delivered no URL."
+                )
+                return
+            }
+            ImportDiagnostics.shared.logFileFacts("certificates: selected URL", url: url)
 
             switch pickerMode {
             case .p12:
-                // Validate extension – we accept .data so the picker shows all files
-                let ext = url.pathExtension.lowercased()
-                guard ext == "p12" || ext == "pfx" else {
-                    showError("Please select a .p12 or .pfx certificate file.")
-                    return
-                }
-                
-                let accessed = url.startAccessingSecurityScopedResource()
-                defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-                
-                do {
-                    let tempCertURL = try StorageManager.shared.storeP12(from: url)
-                    // The sheet is driven by pendingP12URL != nil and queues
-                    // until the document picker finishes dismissing.
-                    pendingP12URL = tempCertURL
-                } catch {
-                    showError("Failed to copy certificate to sandbox: \(error.localizedDescription)")
-                }
+                importLocalCertificate(url)
 
             case .mobileprovision:
                 let accessed = url.startAccessingSecurityScopedResource()
@@ -234,10 +275,27 @@ struct CertificatesView: View {
         }
     }
 
-    private func importP12(fromLocalURL url: URL, password: String) {
-        // All P12/PFX routes use FileImporter so certificate passphrases are
-        // handled consistently and stored in Keychain rather than metadata.
-        FileImporter.shared.importCertificate(fromLocalURL: url, password: password)
+    private func finishPresentation() {
+        if let url = pendingLocalCertURL {
+            pendingLocalCertURL = nil
+            importLocalCertificate(url)
+        }
+    }
+
+    /// Copies a certificate already stored in the app container and opens the
+    /// password sheet for it. Used by the in-app file chooser.
+    private func importLocalCertificate(_ url: URL) {
+        guard ["p12", "pfx"].contains(url.pathExtension.lowercased()) else {
+            showError("Choose a .p12 or .pfx identity containing the certificate and its private key. Add .mobileprovision files using Add Provisioning Profile.")
+            return
+        }
+        do {
+            // All entry points share the root password/progress presentation.
+            try FileImporter.shared.prepareCertificateImport(from: url)
+        } catch {
+            ImportDiagnostics.shared.logError("certificates: copy app-local p12", error: error)
+            showError("Failed to prepare certificate: \(error.localizedDescription)")
+        }
     }
 
     // MARK: - Provisioning Profile Import
@@ -500,6 +558,7 @@ struct P12PasswordEntryView: View {
                     .textFieldStyle(.roundedBorder)
                     .autocorrectionDisabled()
                     .textContentType(.password)
+                    .textInputAutocapitalization(.never)
                     .submitLabel(.done)
                     .onSubmit { importAction() }
                     .padding(.horizontal, 24)
@@ -530,7 +589,7 @@ struct P12PasswordEntryView: View {
                 }
             }
         }
-        .presentationDetents([.height(300)])
+        .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
     }
 

@@ -134,7 +134,7 @@ struct LibraryView: View {
         .alert("Import Failed", isPresented: $showImportError, presenting: importError) { _ in
             Button("OK", role: .cancel) {}
         } message: { msg in Text(msg) }
-        .fileImporter(
+        .systemFileImporter(
             isPresented: $showFilePicker,
             allowedContentTypes: ipaContentTypes,
             allowsMultipleSelection: false

@@ -75,6 +75,39 @@ final class StorageManager {
     /// Copy a .p12 from a security-scoped URL into Certificates/.
     func storeP12(from sourceURL: URL) throws -> URL {
         let dest = certificatesURL.appendingPathComponent("cert_\(UUID().uuidString).p12")
+        ImportDiagnostics.shared.logCheck(
+            "storeP12",
+            "from=\(sourceURL.path) to=\(dest.path) sourceExists=\(fm.fileExists(atPath: sourceURL.path))"
+        )
+        do {
+            try fm.createDirectory(at: certificatesURL, withIntermediateDirectories: true)
+            try fm.copyItem(at: sourceURL, to: dest)
+        } catch {
+            ImportDiagnostics.shared.logError("storeP12 copyItem", error: error)
+            throw error
+        }
+        return dest
+    }
+
+    /// Copy an arbitrary local file into the Documents root so it shows up and
+    /// can be opened from the Files tab. Collision-safe (appends a suffix when
+    /// the destination name already exists).
+    func storeDocument(from sourceURL: URL) throws -> URL {
+        let name = sourceURL.lastPathComponent
+        guard !name.isEmpty else {
+            throw NSError(
+                domain: "FreeSign.StorageManager",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "The selected file has no name."]
+            )
+        }
+        var dest = documentsURL.appendingPathComponent(name)
+        if fm.fileExists(atPath: dest.path) {
+            let base = dest.deletingPathExtension().lastPathComponent
+            let ext  = dest.pathExtension
+            let unique = "\(base)_\(UUID().uuidString.prefix(6))"
+            dest = documentsURL.appendingPathComponent(ext.isEmpty ? unique : "\(unique).\(ext)")
+        }
         try fm.copyItem(at: sourceURL, to: dest)
         return dest
     }

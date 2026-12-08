@@ -73,7 +73,7 @@ struct AssistantSettingsView: View {
                 }
             )
         }
-        .fileImporter(
+        .systemFileImporter(
             isPresented: $showingModelImporter,
             allowedContentTypes: [
                 UTType("com.freesign.local-model"),
@@ -180,6 +180,7 @@ struct AssistantSettingsView: View {
             .background(AppColors.surface)
             .clipShape(RoundedRectangle(cornerRadius: 14))
             .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppColors.cardBorder, lineWidth: 1))
+            .accessibilityIdentifier("assistant.shareContext")
         }
     }
 
@@ -633,8 +634,8 @@ struct ProviderEditView: View {
         self.onCancel = onCancel
         _name = State(initialValue: provider?.name ?? "")
         _providerType = State(initialValue: provider?.providerType ?? .openAICompatible)
-        _endpointURL = State(initialValue: provider?.endpointURL ?? "")
-        _modelName = State(initialValue: provider?.modelName ?? "")
+        _endpointURL = State(initialValue: provider?.endpointURL ?? AIProviderType.openAICompatible.defaultEndpoint)
+        _modelName = State(initialValue: provider?.modelName ?? AIProviderType.openAICompatible.defaultModel)
         _apiKey = State(initialValue: "")
         _selectedModelPath = State(initialValue: provider?.localModelPath)
     }
@@ -659,6 +660,8 @@ struct ProviderEditView: View {
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                         TextField("Model Name", text: $modelName)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
                         if providerType == .localModel {
                             Text("Point this at an HTTPS-enabled OpenAI-compatible local inference server, e.g. https://inference.local:8080. FreeSign does not send API requests over cleartext HTTP.")
                                 .font(AppFont.caption)
@@ -743,12 +746,21 @@ struct ProviderEditView: View {
 
                 Section {
                 Button("Save Provider") {
+                    do {
+                        _ = try ProviderHTTPClient.makeRequest(urlString: endpointURL.trimmingCharacters(in: .whitespacesAndNewlines), headers: [:], body: [:])
+                        if providerType != .localModel && modelName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            throw AIError.providerError("Enter a model name before saving this provider.")
+                        }
+                    } catch {
+                        providerSaveError = error.localizedDescription
+                        return
+                    }
                     let config = AIProviderConfiguration(
                         id: provider?.id ?? UUID(),
-                        name: name,
+                        name: name.trimmingCharacters(in: .whitespacesAndNewlines),
                         providerType: providerType,
-                        endpointURL: endpointURL,
-                        modelName: modelName,
+                        endpointURL: endpointURL.trimmingCharacters(in: .whitespacesAndNewlines),
+                        modelName: modelName.trimmingCharacters(in: .whitespacesAndNewlines),
                         isActive: provider?.isActive ?? false,
                         localModelPath: providerType == .localModel ? selectedModelPath : nil
                     )
@@ -777,8 +789,16 @@ struct ProviderEditView: View {
                 }
             }
             .navigationTitle(provider == nil ? "New Provider" : "Edit Provider")
+            .onChange(of: providerType) { oldType, newType in
+                if endpointURL.isEmpty || endpointURL == oldType.defaultEndpoint {
+                    endpointURL = newType.defaultEndpoint
+                }
+                if modelName.isEmpty || modelName == oldType.defaultModel {
+                    modelName = newType.defaultModel
+                }
+            }
             .navigationBarTitleDisplayMode(.inline)
-            .fileImporter(
+            .systemFileImporter(
                 isPresented: $showingModelImporter,
                 allowedContentTypes: [
                     UTType("com.freesign.local-model"),

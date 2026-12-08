@@ -5,19 +5,40 @@ import Foundation
 extension ZSignWrapper {
     /// Reads certificate information from a P12/PFX file.
     ///
-    /// The Objective-C bridge uses an NSError out-parameter. Convert both an
-    /// explicit bridge error and an unexpected nil result into Swift errors so
-    /// callers never silently continue with an invalid identity.
-    static func certificateInfo(fromP12 p12Path: String, password: String?) throws -> [AnyHashable: Any] {
-        let result = try certificateInfo(fromP12: p12Path, password: password)
-        guard let dictionary = result as? [AnyHashable: Any] else {
-            throw NSError(
-                domain: "com.freesign.zsign",
-                code: -100,
-                userInfo: [NSLocalizedDescriptionKey: "The certificate could not be read."]
-            )
+    /// The Objective-C bridge method imports into Swift under the same name
+    /// (`certificateInfo(fromP12:password:)`); calling it directly from a
+    /// Swift method with that name would recurse into itself, so this wrapper
+    /// uses a distinct name. Bridge errors and an unexpected nil result both
+    /// become Swift errors so callers never silently continue with an invalid
+    /// identity.
+    static func readCertificateInfo(fromP12 p12Path: String, password: String?) throws -> [AnyHashable: Any] {
+        // The engine is the only part of the import that can fail for reasons
+        // the UI cannot see (wrong password, unreadable P12, missing key), so
+        // its inputs and failure are always logged.
+        var attributes = "path=\(p12Path) passwordProvided=\(!(password ?? "").isEmpty)"
+        if let size = (try? FileManager.default.attributesOfItem(atPath: p12Path)[.size] as? Int64) ?? nil {
+            attributes += " bytes=\(size)"
         }
-        return dictionary
+        ImportDiagnostics.shared.logCheck("engine readCertificateInfo", attributes)
+
+        do {
+            let result: Any? = try certificateInfo(fromP12: p12Path, password: password)
+            guard let dictionary = result as? [AnyHashable: Any] else {
+                ImportDiagnostics.shared.noteFailure(
+                    "engine returned no certificate dictionary",
+                    "readCertificateInfo returned nil or an unexpected type."
+                )
+                throw NSError(
+                    domain: "com.freesign.zsign",
+                    code: -100,
+                    userInfo: [NSLocalizedDescriptionKey: "The certificate could not be read."]
+                )
+            }
+            return dictionary
+        } catch {
+            ImportDiagnostics.shared.logError("engine readCertificateInfo", error: error)
+            throw error
+        }
     }
 
     /// Signs an IPA with simplified parameters.
