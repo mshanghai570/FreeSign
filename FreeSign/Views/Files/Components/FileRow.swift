@@ -25,79 +25,75 @@ struct FileRow: View {
     let onImportProvisioningProfile: (FileItem) -> Void
     let onOpenInEditor: (FileItem) -> Void
     
+    @State private var showingActions = false
+    @State private var showingShare = false
+    @State private var showingRename = false
+    @State private var newName = ""
+
     var body: some View {
-        Button(action: {
-            handleTap()
-        }) {
-            HStack(spacing: 14) {
-                // File Icon
-                fileIconView
-                    .frame(width: 44, height: 44)
-                
-                // File Info
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(file.name)
-                        .font(AppFont.headline)
-                        .foregroundColor(AppColors.primaryText)
-                        .lineLimit(1)
-                    
-                    HStack(spacing: 6) {
-                        if !file.isDirectory {
-                            Text(file.formattedSize)
-                                .font(AppFont.caption)
-                                .foregroundColor(AppColors.secondaryText)
-                        }
-                        if let date = file.creationDate {
-                            if !file.isDirectory {
-                                Text("·")
-                                    .font(AppFont.caption)
-                                    .foregroundColor(AppColors.disabledText)
-                            }
-                            Text(date.formatted(date: .abbreviated, time: .shortened))
-                                .font(AppFont.caption)
-                                .foregroundColor(AppColors.secondaryText)
-                        }
+        HStack(spacing: 4) {
+            Button(action: handleTap) {
+                HStack(spacing: 14) {
+                    fileIconView
+                        .frame(width: 44, height: 44)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(file.name)
+                            .font(AppFont.body)
+                            .foregroundStyle(AppColors.primaryText)
+                            .lineLimit(1)
+                        Text(file.isDirectory ? "Folder" : file.formattedSize)
+                            .font(AppFont.caption)
+                            .foregroundStyle(AppColors.secondaryText)
                     }
-                    
-                    // File type badge
-                    Text(file.fileTypeDisplayName)
-                        .font(AppFont.small)
-                        .fontWeight(.semibold)
-                        .foregroundColor(file.fileIconColor)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(file.fileIconColor.opacity(0.15))
-                        .clipShape(Capsule())
+                    Spacer(minLength: 4)
+                    if viewModel.isEditMode == .active {
+                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(ThemeManager.shared.accentColor)
+                    }
                 }
-                
-                Spacer()
-                
-                // Selection/Navigation indicator
-                if viewModel.isEditMode == .inactive {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundColor(AppColors.disabledText)
-                } else {
-                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                        .font(.system(size: 22))
-                        .foregroundColor(isSelected ? ThemeManager.shared.accentColor : AppColors.disabledText)
-                }
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
+                .contentShape(Rectangle())
             }
-            .padding(14)
-            .background(AppColors.surface)
-            .clipShape(RoundedRectangle(cornerRadius: 16))
-            .overlay(RoundedRectangle(cornerRadius: 16).stroke(AppColors.cardBorder, lineWidth: 1))
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("file.open.\(file.name)")
+            .onLongPressGesture {
+                guard viewModel.isEditMode == .inactive else { return }
+                showingActions = true
+            }
+            .accessibilityAction(named: "File Actions") { showingActions = true }
+
+            if viewModel.isEditMode == .inactive {
+                Button { showingActions = true } label: {
+                    Image(systemName: "info.circle")
+                        .font(.title3)
+                        .foregroundStyle(ThemeManager.shared.accentColor)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Actions for \(file.name)")
+            }
         }
-        .buttonStyle(PlainButtonStyle())
-        .contentShape(Rectangle())
-        .contextMenu {
-            contextMenuButtons()
+        .confirmationDialog(file.name, isPresented: $showingActions, titleVisibility: .visible) {
+            fileActionButtons()
+            Button("Cancel", role: .cancel) {}
+        }
+        .alert("Rename", isPresented: $showingRename) {
+            TextField("File name", text: $newName)
+            Button("Rename") { viewModel.renameFile(newName: newName, item: file) }
+                .disabled(newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            Button("Cancel", role: .cancel) {}
+        }
+        .sheet(isPresented: $showingShare) {
+            ActivityShareSheet(items: [file.url])
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             swipeActionButtons()
         }
     }
-    
+
     // MARK: - File Icon View
     
     @ViewBuilder
@@ -157,9 +153,9 @@ struct FileRow: View {
     // MARK: - Context Menu
     
     @ViewBuilder
-    private func contextMenuButtons() -> some View {
+    private func fileActionButtons() -> some View {
         // Preview
-        if !file.isDirectory && !file.isLocalModelFile {
+        if !file.isDirectory && !file.isLocalModelFile && !file.isP12Certificate && !file.isMobileProvision && !file.isIPA {
             Button {
                 quickLookFileURL = file.url
             } label: {
@@ -195,7 +191,7 @@ struct FileRow: View {
         }
         
         // Hex Editor
-        if !file.isDirectory && !file.isLocalModelFile {
+        if !file.isDirectory && !file.isLocalModelFile && !file.isP12Certificate && !file.isMobileProvision && !file.isIPA {
             Button {
                 hexEditorFileURL = file.url
             } label: {
@@ -226,7 +222,7 @@ struct FileRow: View {
             Button {
                 onImportIPA(file)
             } label: {
-                Label("Import to Library", systemImage: "square.grid.2x2")
+                Label("Import to App Library", systemImage: "square.grid.2x2")
             }
         }
         
@@ -250,20 +246,6 @@ struct FileRow: View {
         
         Divider()
         
-        // Move
-        Button {
-            moveFileItem = file
-        } label: {
-            Label("Move", systemImage: "folder")
-        }
-        
-        // Rename
-        Button {
-            showRenameDialog()
-        } label: {
-            Label("Rename", systemImage: "pencil")
-        }
-        
         // Share
         if !file.isDirectory {
             Button {
@@ -273,6 +255,13 @@ struct FileRow: View {
             }
         }
         
+        // Rename
+        Button {
+            showRenameDialog()
+        } label: {
+            Label("Rename", systemImage: "pencil")
+        }
+
         Divider()
         
         // Delete
@@ -306,24 +295,11 @@ struct FileRow: View {
     // MARK: - Helper Actions
     
     private func showRenameDialog() {
-        UIAlertController.showAlertWithTextBox(
-            title: "Rename",
-            message: "Enter a new name",
-            textFieldPlaceholder: "File name",
-            textFieldText: file.name,
-            submit: "Rename",
-            cancel: "Cancel",
-            onSubmit: { name in
-                viewModel.renameFile(newName: name, item: file)
-            }
-        )
+        newName = file.name
+        showingRename = true
     }
-    
+
     private func shareFile() {
-        let activityVC = UIActivityViewController(activityItems: [file.url], applicationActivities: nil)
-        if let windowScene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
-           let rootVC = windowScene.windows.first?.rootViewController {
-            rootVC.present(activityVC, animated: true)
-        }
+        showingShare = true
     }
 }

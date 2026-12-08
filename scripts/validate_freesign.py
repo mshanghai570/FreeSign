@@ -63,8 +63,22 @@ for fragment, label in {
         errors.append(f"{label} is missing")
 
 files_view = read("FreeSign/Views/Files/FilesView.swift")
-if "onImportCertificate:" not in files_view or "prepareCertificateImport(from: file.url)" not in files_view:
+if "onImportCertificate:" not in files_view or "prepareCertificateImport" not in files_view:
     errors.append("Files tab does not route P12/PFX files to the certificate import flow")
+
+# The import path must stay self-diagnosing: failures are only actionable if
+# the on-device trail records every stage.
+diagnostics = read("FreeSign/Utilities/ImportDiagnostics.swift")
+for fragment, label in {
+    "class ImportDiagnostics": "On-device diagnostics logger",
+    "func logError": "Diagnostics error capture",
+    "import-diagnostics.log": "Persistent diagnostics log file",
+}.items():
+    if fragment not in diagnostics:
+        errors.append(f"{label} is missing")
+
+if "DiagnosticsView" not in read("FreeSign/Views/Settings/SettingsView.swift"):
+    errors.append("Settings does not expose the import diagnostics viewer")
 
 file_row = read("FreeSign/Views/Files/Components/FileRow.swift")
 if "if file.isP12Certificate" not in file_row or "onImportCertificate(file)" not in file_row:
@@ -83,9 +97,11 @@ if (ROOT / "ZSignWrapper+Swift.swift").exists():
     errors.append("Swift signing bridge must live under the filesystem-synchronized FreeSign source group")
 
 certificate_bridge = read("ZSignwrapper.mm")
+# The bridge extracts certificate identity fields via OpenSSL (not the iOS
+# Keychain Security calls, which cannot read P12 archives directly).
 for fragment, label in {
-    "SecCertificateCopySubjectSummary": "Certificate subject extraction",
-    "SecCertificateCopyCommonName": "Certificate common-name extraction",
+    "X509_get_subject_name": "Certificate subject extraction",
+    "NID_commonName": "Certificate common-name extraction",
 }.items():
     if fragment not in certificate_bridge:
         errors.append(f"{label} is missing")

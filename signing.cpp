@@ -4,7 +4,7 @@
 #include "openssl.h"
 #include "signing.h"
 #include <algorithm>
-#include <OpenSSL/OpenSSL.h>
+#include <OpenSSL/OpenSSL.h> // Portable umbrella header (FreeSign convention)
 
 void ZSign::_DERLength(string& strBlob, uint64_t uLength)
 {

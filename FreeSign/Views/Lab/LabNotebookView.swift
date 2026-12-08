@@ -42,7 +42,9 @@ struct LabNotebookView: View {
             loadConversations()
         }
         .sheet(item: $activeConversation) { conversation in
-            LabConversationView(conversation: binding(for: conversation))
+            NavigationStack {
+                LabConversationView(conversation: binding(for: conversation))
+            }
         }
     }
 

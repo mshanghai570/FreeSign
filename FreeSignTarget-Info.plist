@@ -59,6 +59,18 @@
 				<string>com.freesign.local-model</string>
 			</array>
 		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>FreeSign Document</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.data</string>
+			</array>
+		</dict>
 	</array>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
@@ -195,5 +207,11 @@
 			</dict>
 		</dict>
 	</array>
+	<!-- FreeSign draws its own UI and never opts into the iOS 26+ Liquid Glass
+	     design system. On iOS 26/27 the new design's interaction model made
+	     controls swallow the first tap. This requests the compatibility design
+	     for one release cycle. -->
+	<key>UIDesignRequiresCompatibility</key>
+	<true/>
 </dict>
 </plist>

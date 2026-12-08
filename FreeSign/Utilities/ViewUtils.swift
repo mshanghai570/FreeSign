@@ -4,7 +4,7 @@ import SwiftUI
 
 /// Protocol for picker options to support heterogeneous types
 protocol PickerOptionProtocol: Identifiable {
-    var id: UUID { get }
+    var id: String { get }
     var title: String { get }
     var value: any Hashable { get }
 }
@@ -13,13 +13,13 @@ protocol PickerOptionProtocol: Identifiable {
 
 /// Generic picker option that conforms to PickerOptionProtocol
 struct PickerOption: PickerOptionProtocol {
-    let id: UUID
+    let id: String
     let title: String
     let value: any Hashable
     
     /// Initialize with a Hashable value
     init<T: Hashable>(title: String, value: T) {
-        self.id = UUID()
+        self.id = String(reflecting: T.self) + ":" + String(describing: value)
         self.title = title
         self.value = value
     }
@@ -28,43 +28,43 @@ struct PickerOption: PickerOptionProtocol {
 // MARK: - Picker Option Extensions for Enums
 
 extension ThemePreset: PickerOptionProtocol {
-    var id: UUID { UUID() }
+    var id: String { rawValue }
     var title: String { self.displayName }
     var value: any Hashable { self }
 }
 
 extension ThemeCardStyle: PickerOptionProtocol {
-    var id: UUID { UUID() }
+    var id: String { rawValue }
     var title: String { self.displayName }
     var value: any Hashable { self }
 }
 
 extension AppIconStyle: PickerOptionProtocol {
-    var id: UUID { UUID() }
+    var id: String { rawValue }
     var title: String { self.displayName }
     var value: any Hashable { self }
 }
 
 extension SigningBehavior: PickerOptionProtocol {
-    var id: UUID { UUID() }
+    var id: String { rawValue }
     var title: String { self.displayName }
     var value: any Hashable { self }
 }
 
 extension RepositoryBehavior: PickerOptionProtocol {
-    var id: UUID { UUID() }
+    var id: String { rawValue }
     var title: String { self.displayName }
     var value: any Hashable { self }
 }
 
 extension AppSorting: PickerOptionProtocol {
-    var id: UUID { UUID() }
+    var id: String { rawValue }
     var title: String { self.displayName }
     var value: any Hashable { self }
 }
 
 extension CertificateValidation: PickerOptionProtocol {
-    var id: UUID { UUID() }
+    var id: String { rawValue }
     var title: String { self.displayName }
     var value: any Hashable { self }
 }
@@ -105,6 +105,7 @@ struct ToggleRow: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
         .accessibilityHint("Double-tap to toggle")
+        .accessibilityIdentifier("settings.toggle.\(title)")
     }
 }
 
@@ -158,12 +159,13 @@ struct PickerRow<T: Hashable>: View {
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundColor(AppColors.disabledText)
             }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .contentShape(Rectangle())
         }
         .pickerStyle(.menu)
         .tint(AppColors.accent)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .contentShape(Rectangle())
+        .accessibilityIdentifier("settings.picker.\(title)")
     }
 }
 

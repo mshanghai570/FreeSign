@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 /// Mirrors Feather's SigningTweaksView, adapted for FreeSigniOS's card-based UI.
 struct SigningTweaksView: View {
     @StateObject private var optionsManager = OptionsManager.shared
+    @Environment(\.dismiss) private var dismiss
     @State private var isAddingPresenting = false
 
     @Binding var options: Options
@@ -22,11 +23,15 @@ struct SigningTweaksView: View {
         .navigationTitle("Tweaks")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Done") { dismiss() }
+                    .foregroundColor(AppColors.secondaryText)
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 addButton
             }
         }
-        .fileImporter(
+        .systemFileImporter(
             isPresented: $isAddingPresenting,
             allowedContentTypes: Self.tweakContentTypes,
             allowsMultipleSelection: true

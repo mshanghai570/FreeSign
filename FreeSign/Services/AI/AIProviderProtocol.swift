@@ -159,9 +159,9 @@ enum ProviderHTTPClient {
         return "\(baseURL)/\(pathComponent)"
     }
 
-    static func perform(_ request: URLRequest) async throws -> Data {
+    static func perform(_ request: URLRequest, session: URLSession = .shared) async throws -> Data {
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await session.data(for: request)
             guard let http = response as? HTTPURLResponse else {
                 throw AIError.providerError("The provider returned an invalid response.")
             }

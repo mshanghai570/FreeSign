@@ -23,24 +23,34 @@ struct SigningView: View {
     // MARK: - UI State
 
     @State private var selectedCertIndex: Int = 0
-    @State private var showCertPicker = false
-    @State private var showTweaks = false
-    @State private var showEntitlements = false
     @State private var showPropertiesEditor = false
     @State private var animateContent = false
 
     // App icon override (nil = use the app's original icon)
     @State private var appIcon: UIImage?
-    @State private var isAltPickerPresenting = false
-    @State private var isFilePickerPresenting = false
-    @State private var isImagePickerPresenting = false
-    @State private var selectedPhoto: PhotosPickerItem?
     @State private var entitlementsFile: URL?
     @State private var signedIPAURL: URL?
-    @State private var isExportSheetPresented = false
     @State private var isShowingSigningCompletion = false
     @State private var signingErrorMessage: String?
     @State private var isShowingSigningError = false
+
+    // MARK: - Presentation Routing
+
+    /// Every sheet on this screen funnels through one slot. Stacking several
+    /// `.sheet` modifiers on the same view means only one is honored, which left
+    /// the certificate picker, tweaks and export sheets silently dead. A single
+    /// optional enum is the standard `.sheet(item:)` pattern: the value is set
+    /// by whichever row was tapped, so presentations cannot shadow each other.
+    private enum SigningPresentation: String, Identifiable {
+        case export
+        case certificatePicker
+        case tweaks
+        case entitlements
+
+        var id: String { rawValue }
+    }
+
+    @State private var activePresentation: SigningPresentation?
 
     // MARK: - Computed
 
@@ -135,16 +145,25 @@ struct SigningView: View {
 
                 // Experiments
                 experimentsSection
-
-                // Action button
-                actionButton
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
         }
         .scrollContentBackground(.hidden)
         .background(AppColors.background)
-        .scrollDismissesKeyboard(.interactively)
+        .scrollDismissesKeyboard(.immediately)
+        // Sign & Export is pinned above the tab bar instead of living at the
+        // end of the scroll content, where it sat half-hidden behind the tab
+        // bar / home indicator. The two bottom insets compose: this bar sits
+        // directly above MainTabView's tab bar and stays reachable at all
+        // times, regardless of scroll position.
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            actionButton
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+                .padding(.bottom, 8)
+                .background(.ultraThinMaterial)
+        }
         .appNavigationTitle("Signing")
         .appNavigationStyle()
         .toolbar {
@@ -179,67 +198,57 @@ struct SigningView: View {
                 signingOverlay
             }
         }
-        .sheet(isPresented: $isExportSheetPresented) {
-            if let signedIPAURL {
-                ActivityShareSheet(items: [signedIPAURL])
-            }
-        }
-        .alert("Signing Complete", isPresented: $isShowingSigningCompletion) {
-            Button("Export IPA") {
-                isExportSheetPresented = true
-            }
-            Button("Done", role: .cancel) {
-                dismiss()
-            }
-        } message: {
-            Text("The signed IPA was saved in FreeSign’s Documents/Signed folder. Export it to AltStore, SideStore, Files, or another sideloading tool to install it.")
-        }
-        .alert("Signing Failed", isPresented: $isShowingSigningError, presenting: signingErrorMessage) { _ in
-            Button("OK", role: .cancel) {}
-        } message: { message in
-            Text(message)
-        }
-        .sheet(isPresented: $showCertPicker) {
-            CertificatePickerView(selectedIndex: $selectedCertIndex)
-        }
-        .sheet(isPresented: $showTweaks) {
-            NavigationStack {
-                SigningTweaksView(options: $temporaryOptions)
-            }
-        }
-        .sheet(isPresented: $showEntitlements) {
-            NavigationStack {
-                SigningEntitlementsView(bindingValue: $entitlementsFile)
-            }
-        }
-        .sheet(isPresented: $isAltPickerPresenting) {
-            // Simplified: use file picker for app icon replacement
-            FileImporterRepresentable(
-                allowedContentTypes: [.image],
-                allowsMultipleSelection: false
-            ) { urls in
-                guard let url = urls.first else { return }
-                self.appIcon = UIImage(contentsOfFile: url.path)?.resizeToSquare()
-            }
-        }
-        .fileImporter(
-            isPresented: $isFilePickerPresenting,
-            allowedContentTypes: [.image],
-            allowsMultipleSelection: false
-        ) { result in
-            if case .success(let urls) = result, let url = urls.first {
-                self.appIcon = UIImage(contentsOfFile: url.path)?.resizeToSquare()
-            }
-        }
-        .photosPicker(isPresented: $isImagePickerPresenting, selection: $selectedPhoto)
-        .onChange(of: selectedPhoto) { newValue in
-            guard let newValue else { return }
-            Task {
-                if let data = try? await newValue.loadTransferable(type: Data.self),
-                   let image = UIImage(data: data)?.resizeToSquare() {
-                    await MainActor.run { appIcon = image }
+        // One presentation slot for every sheet on this screen.
+        .sheet(item: $activePresentation) { presentation in
+            switch presentation {
+            case .export:
+                if let signedIPAURL {
+                    ActivityShareSheet(items: [signedIPAURL])
+                }
+            case .certificatePicker:
+                CertificatePickerView(selectedIndex: $selectedCertIndex)
+            case .tweaks:
+                NavigationStack {
+                    SigningTweaksView(options: $temporaryOptions)
+                }
+            case .entitlements:
+                NavigationStack {
+                    SigningEntitlementsView(bindingValue: $entitlementsFile)
                 }
             }
+        }
+        // One alert slot, switched by which state is set. Two stacked .alert
+        // modifiers on the same view mean the first never appears, so the signing
+        // success alert was unreachable.
+        .alert(
+            isShowingSigningCompletion ? "Signing Complete" : "Signing Failed",
+            isPresented: Binding(
+                get: { isShowingSigningCompletion || isShowingSigningError },
+                set: { presenting in
+                    if !presenting {
+                        isShowingSigningCompletion = false
+                        isShowingSigningError = false
+                    }
+                }
+            )
+        ) {
+            if isShowingSigningCompletion {
+                Button("Export IPA") {
+                    // Let the alert dismiss fully before presenting the share sheet.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                        activePresentation = .export
+                    }
+                }
+                Button("Done", role: .cancel) {
+                    dismiss()
+                }
+            } else {
+                Button("OK", role: .cancel) {}
+            }
+        } message: {
+            Text(isShowingSigningCompletion
+                 ? "The signed IPA was saved in FreeSign’s Documents/Signed folder. Export it to AltStore, SideStore, Files, or another sideloading tool to install it."
+                 : (signingErrorMessage ?? "Signing failed."))
         }
         .onAppear {
             animateContent = true
@@ -303,9 +312,19 @@ struct SigningView: View {
                 .padding(.horizontal, 4)
 
             VStack(spacing: 1) {
-                // Change app icon
+                // Change app icon — presented straight from UIKit: a document
+                // picker cannot be embedded inside a sheet (the old approach),
+                // it must be presented on top of everything.
                 Button {
-                    isAltPickerPresenting = true
+                    SystemDocumentPicker.shared.present(
+                        contentTypes: [.image],
+                        allowsMultiple: false,
+                        caller: "signing.appIcon"
+                    ) { result in
+                        if case .success(let urls) = result, let url = urls.first {
+                            appIcon = UIImage(contentsOfFile: url.path)?.resizeToSquare()
+                        }
+                    }
                 } label: {
                     HStack(spacing: 14) {
                         ZStack {
@@ -443,7 +462,7 @@ struct SigningView: View {
                 .padding(.horizontal, 4)
 
             if let cert = selectedCertificate {
-                Button(action: { showCertPicker = true }) {
+                Button(action: { activePresentation = .certificatePicker }) {
                     HStack(spacing: 14) {
                         ZStack {
                             RoundedRectangle(cornerRadius: 12)
@@ -474,7 +493,7 @@ struct SigningView: View {
                 .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppColors.cardBorder, lineWidth: 1))
                 .buttonStyle(PlainButtonStyle())
             } else {
-                Button(action: { showCertPicker = true }) {
+                Button(action: { activePresentation = .certificatePicker }) {
                     HStack(spacing: 14) {
                         ZStack {
                             RoundedRectangle(cornerRadius: 12)
@@ -520,7 +539,7 @@ struct SigningView: View {
                 .padding(.horizontal, 4)
 
             Button {
-                showTweaks = true
+                activePresentation = .tweaks
             } label: {
                 HStack(spacing: 14) {
                     ZStack {
@@ -566,7 +585,7 @@ struct SigningView: View {
                 .padding(.horizontal, 4)
 
             Button {
-                showEntitlements = true
+                activePresentation = .entitlements
             } label: {
                 HStack(spacing: 14) {
                     ZStack {
@@ -725,10 +744,6 @@ struct SigningView: View {
         .appPrimaryButton()
         .disabled(signingManager.isSigning || (selectedCertificate == nil && !temporaryOptions.isAdhoc))
         .opacity((signingManager.isSigning || (selectedCertificate == nil && !temporaryOptions.isAdhoc)) ? 0.5 : 1.0)
-        .padding(.top, 8)
-        .offset(y: animateContent ? 0 : 20)
-        .opacity(animateContent ? 1 : 0)
-        .animation(.easeOut(duration: 0.25).delay(0.3), value: animateContent)
     }
 
     // MARK: - Signing Overlay
@@ -808,7 +823,7 @@ struct SigningView: View {
             case .success(let path):
                 signedIPAURL = URL(fileURLWithPath: path)
                 if signingOpts.installAfterSigning || signingOpts.shareAfterSigning {
-                    isExportSheetPresented = true
+                    activePresentation = .export
                 } else {
                     isShowingSigningCompletion = true
                 }

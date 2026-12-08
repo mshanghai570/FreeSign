@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 /// View for selecting and managing a custom entitlements file for signing.
 /// Mirrors Feather's SigningEntitlementsView, adapted for FreeSigniOS's card-based UI.
 struct SigningEntitlementsView: View {
+    @Environment(\.dismiss) private var dismiss
     @State private var isAddingPresenting = false
     @Binding var bindingValue: URL?
 
@@ -43,7 +44,13 @@ struct SigningEntitlementsView: View {
         .listRowBackground(AppColors.surface)
         .navigationTitle("Entitlements")
         .navigationBarTitleDisplayMode(.inline)
-        .fileImporter(
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Done") { dismiss() }
+                    .foregroundColor(AppColors.secondaryText)
+            }
+        }
+        .systemFileImporter(
             isPresented: $isAddingPresenting,
             allowedContentTypes: [
                 UTType.xmlPropertyList,

@@ -16,6 +16,11 @@ struct Source: Identifiable, Codable, Equatable {
     /// Apps fetched from this source on the last refresh.
     var apps: [SourceApp]
 
+    /// True when this source was added from pasted JSON rather than a
+    /// fetchable URL (see `SourceFetcher.inlineSourceURL`). Its app list comes
+    /// from the paste itself and is not refreshed over the network.
+    var isInlineSource: Bool { url.lowercased().hasPrefix("inline:") }
+
     // MARK: - Equatable
 
     static func == (lhs: Source, rhs: Source) -> Bool { lhs.id == rhs.id }

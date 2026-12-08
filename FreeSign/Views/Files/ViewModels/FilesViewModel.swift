@@ -51,7 +51,10 @@ class FilesViewModel: ObservableObject {
     
     // MARK: - File Loading
     
-    private let internalDirectories: Set<String> = ["IPAs", "Signed", "Certificates", "Models", "Icons", "Extracts"]
+    // "Diagnostics" holds the import log trail. It stays reachable from the
+    // Files app (UIFileSharingEnabled) and the in-app viewer, but is hidden here
+    // so app internals do not clutter the user's workspace.
+    private let internalDirectories: Set<String> = ["IPAs", "Signed", "Certificates", "Models", "Icons", "Extracts", "Diagnostics"]
 
     func loadFiles() {
         do {
@@ -274,7 +277,17 @@ class FilesViewModel: ObservableObject {
     }
     
     func importFiles(urls: [URL]) {
-        guard !urls.isEmpty else { return }
+        guard !urls.isEmpty else {
+            ImportDiagnostics.shared.noteFailure(
+                "files: import called with no URLs",
+                "The picker returned an empty selection."
+            )
+            return
+        }
+        ImportDiagnostics.shared.log(
+            "files: importing selection",
+            "count=\(urls.count) names=\(urls.map(\.lastPathComponent).joined(separator: ","))"
+        )
         
         DispatchQueue.global(qos: .userInitiated).async {
             var failureCount = 0
@@ -292,15 +305,27 @@ class FilesViewModel: ObservableObject {
                     let finalDestinationURL = self.generateUniqueFileName(for: destinationURL)
                     
                     try self.importSingleItem(from: url, to: finalDestinationURL)
+                    ImportDiagnostics.shared.logSuccess(
+                        "files: imported",
+                        "name=\(url.lastPathComponent) dest=\(finalDestinationURL.path)"
+                    )
                 } catch {
                     failureCount += 1
-                    print("Failed to import \(url.lastPathComponent): \(error)")
+                    // A copy failure used to be a print() and nothing else, so a
+                    // file that never appeared was invisible in the trail.
+                    ImportDiagnostics.shared.logError(
+                        "files: import failed for \(url.lastPathComponent)",
+                        error: error
+                    )
                 }
             }
             
             DispatchQueue.main.async {
                 if failureCount > 0 {
-                    print("Failed to import \(failureCount) file(s)")
+                    ImportDiagnostics.shared.noteFailure(
+                        "files: import completed with failures",
+                        "\(failureCount) of \(urls.count) file(s) could not be copied."
+                    )
                 }
                 withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
                     self.loadFiles()

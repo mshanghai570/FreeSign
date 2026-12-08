@@ -8,6 +8,8 @@
 
 #include <string>
 #include <vector>
+#include <OpenSSL/OpenSSL.h>
+#include <ctime>
 
 #include "Zsignwrapper.hpp"
 
@@ -302,66 +304,61 @@ static NSString *tempExtractFolder()
         return nil;
     }
 
-    // Use Security framework to extract certificate info
-    NSDictionary *options = @{
-        (id)kSecImportExportPassphrase: password ?: @""
+    // Match the signing engine's PKCS#12 support, including modern AES/PBES2
+    // exports and legacy RC2 exports. Import does not require a Keychain identity.
+    static dispatch_once_t providersOnce;
+    dispatch_once(&providersOnce, ^{
+        OSSL_PROVIDER_load(NULL, "default");
+        OSSL_PROVIDER_load(NULL, "legacy");
+    });
+    ERR_clear_error();
+    const unsigned char *bytes = (const unsigned char *)p12Data.bytes;
+    PKCS12 *archive = d2i_PKCS12(NULL, &bytes, (long)p12Data.length);
+    if (!archive) {
+        if (error) *error = makeError(@"This file is not a valid P12/PFX certificate archive.");
+        return nil;
+    }
+    EVP_PKEY *key = NULL;
+    X509 *cert = NULL;
+    STACK_OF(X509) *chain = NULL;
+    int parsed = PKCS12_parse(archive, (password ?: @"").UTF8String, &key, &cert, &chain);
+    PKCS12_free(archive);
+    if (parsed != 1 || !key || !cert || X509_check_private_key(cert, key) != 1) {
+        if (key) EVP_PKEY_free(key);
+        if (cert) X509_free(cert);
+        if (chain) sk_X509_pop_free(chain, X509_free);
+        if (error) *error = makeError(@"Could not unlock the P12/PFX. Check the password and ensure the archive includes its matching private key.");
+        return nil;
+    }
+
+    auto nameField = [cert](int nid) -> NSString * {
+        X509_NAME *name = X509_get_subject_name(cert);
+        int index = X509_NAME_get_index_by_NID(name, nid, -1);
+        if (index < 0) return @"";
+        ASN1_STRING *value = X509_NAME_ENTRY_get_data(X509_NAME_get_entry(name, index));
+        unsigned char *utf8 = NULL;
+        int length = ASN1_STRING_to_UTF8(&utf8, value);
+        NSString *text = length >= 0 ? [[NSString alloc] initWithBytes:utf8 length:length encoding:NSUTF8StringEncoding] : nil;
+        OPENSSL_free(utf8);
+        return text ?: @"";
     };
-    
-    CFArrayRef items = NULL;
-    OSStatus status = SecPKCS12Import((__bridge CFDataRef)p12Data,
-                                       (__bridge CFDictionaryRef)options,
-                                       &items);
-    
-    if (status != errSecSuccess || !items) {
-        if (error) {
-            NSString *errMsg = [NSString stringWithFormat:@"Failed to open p12 (status: %d)", (int)status];
-            *error = makeError(errMsg);
-        }
-        if (items) CFRelease(items);
-        return nil;
-    }
-
-    // Extract information from the first identity
-    NSDictionary *dict = [(__bridge NSArray *)items firstObject];
-    if (!dict) {
-        if (items) CFRelease(items);
-        if (error) {
-            *error = makeError(@"No identities found in p12.");
-        }
-        return nil;
-    }
-
-    SecIdentityRef identity = (__bridge SecIdentityRef)dict[(id)kSecImportItemIdentity];
-    SecCertificateRef certRef = NULL;
-    SecIdentityCopyCertificate(identity, &certRef);
-    
-    if (!certRef) {
-        if (items) CFRelease(items);
-        if (error) {
-            *error = makeError(@"Could not copy certificate from identity.");
-        }
-        return nil;
-    }
-
-    // Extract certificate details (iOS-compatible)
-    CFStringRef summary = SecCertificateCopySubjectSummary(certRef);
-    NSString *subjectSummary = (__bridge_transfer NSString *)summary;
-    
-    // Get common name
-    CFStringRef commonName = NULL;
-    SecCertificateCopyCommonName(certRef, &commonName);
-    NSString *cn = commonName ? (__bridge_transfer NSString *)commonName : nil;
-
-    CFRelease(certRef);
-    CFRelease(items);
-
     NSMutableDictionary *result = [NSMutableDictionary dictionary];
-    if (subjectSummary) {
-        result[@"subject"] = subjectSummary;
+    result[@"subject"] = nameField(NID_commonName);
+    result[@"commonName"] = nameField(NID_commonName);
+    result[@"orgName"] = nameField(NID_organizationName);
+    result[@"teamID"] = nameField(NID_organizationalUnitName);
+    BIGNUM *serial = ASN1_INTEGER_to_BN(X509_get_serialNumber(cert), NULL);
+    char *hex = serial ? BN_bn2hex(serial) : NULL;
+    if (hex) result[@"serialNumber"] = [NSString stringWithUTF8String:hex];
+    OPENSSL_free(hex);
+    BN_free(serial);
+    struct tm expiry = {};
+    if (ASN1_TIME_to_tm(X509_get0_notAfter(cert), &expiry) == 1) {
+        result[@"expirationDate"] = [NSDate dateWithTimeIntervalSince1970:timegm(&expiry)];
     }
-    if (cn) {
-        result[@"commonName"] = cn;
-    }
+    EVP_PKEY_free(key);
+    X509_free(cert);
+    sk_X509_pop_free(chain, X509_free);
     return [result copy];
 }
 

@@ -1,10 +1,6 @@
 #include "common.h"
-#include "base64.h"
 #include "openssl.h"
-// OpenSSL-Package exposes OpenSSL as an XCFramework. Its public umbrella
-// header is framework-qualified and works for both iOS device and simulator
-// slices without a developer-machine Homebrew include path.
-#include <OpenSSL/OpenSSL.h>
+#include <OpenSSL/OpenSSL.h> // Portable umbrella header (FreeSign convention)
 
 const char* ZSignAsset::s_szAppleDevCACert = ""
 "-----BEGIN CERTIFICATE-----\n"
